@@ -17,7 +17,8 @@
     "prepare": "vp config",
     "e2e": "node test/e2e/run.mjs",
     "verify": "vpx scripts/verify-all.mjs",
-    "verify:fast": "vpx scripts/verify-all.mjs --fast"
+    "verify:fast": "vpx scripts/verify-all.mjs --fast",
+    "deploy-smoke": "vpx scripts/static-smoke.mjs"
   },
   "dependencies": {
     "@embedpdf/engine": "3.6.0",

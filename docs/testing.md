@@ -41,6 +41,9 @@ requires the Playwright Firefox browser (installed here:
 `test-output/` (gitignored). `verify-redaction` requires poppler's `pdftotext`
 (version 26.12.0 here) on `PATH`.
 
+The fast set also includes `tsc -b` as its own check: `vp check` does not run
+the project-reference build that `bun run build` (and therefore a static host's
+build) runs, so a type error it misses would otherwise surface only on deploy.
 `vp check` runs Oxfmt/Oxlint/type-aware checks from Vite+ 1.10.0. On the latest
 run it reported **0 errors and 57 warnings** (style/type-lint warnings in
 existing code, including an unbound-method warning pattern in a test/component
@@ -56,17 +59,18 @@ requires poppler's `pdftotext` (version 26.12.0 here) on `PATH`.
 
 ## Latest recorded results
 
-| Check                        | Command                      | Result                                                                        |
-| ---------------------------- | ---------------------------- | ----------------------------------------------------------------------------- |
-| Format / lint / type check   | `vp check`                   | 0 errors, 57 warnings in 65 files                                             |
-| Unit tests                   | `vp test run` (unit project) | 29 passed (2 files)                                                           |
-| PDF integration tests        | `vp test run` (pdf project)  | 57 passed (5 files)                                                           |
-| All Vitest tests             | `vp test run`                | **86 passed, 7 files** (latest run: ~430 ms)                                  |
-| Browser journeys             | `vp run e2e`                 | **20/20 passed in ~15 s** (headless Firefox, production build, 3 workers)     |
-| Independent redaction checks | `vp run verify-redaction`    | **6/6 passed** using poppler 26.12.0                                          |
-| Engine proof of concept      | `vp run poc`                 | **19/19 steps passed**                                                        |
-| Production build             | `vp build`                   | succeeded; `dist/` 12 MiB; one chunk-size warning from engine chunks          |
-| Benchmarks                   | `vp run benchmark`           | 11 median benchmarks + redaction total (see [performance.md](performance.md)) |
+| Check                        | Command                      | Result                                                                                                 |
+| ---------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Format / lint / type check   | `vp check`                   | 0 errors, 57 warnings in 65 files                                                                      |
+| Unit tests                   | `vp test run` (unit project) | 29 passed (2 files)                                                                                    |
+| PDF integration tests        | `vp test run` (pdf project)  | 57 passed (5 files)                                                                                    |
+| All Vitest tests             | `vp test run`                | **86 passed, 7 files** (latest run: ~430 ms)                                                           |
+| Browser journeys             | `vp run e2e`                 | **20/20 passed in ~15 s** (headless Firefox, production build, 3 workers)                              |
+| Deployed-bundle smoke        | `vp run deploy-smoke`        | passed in ~3 s: static server over `dist/`, SPA fallback, sample document, in-place edit, library save |
+| Independent redaction checks | `vp run verify-redaction`    | **6/6 passed** using poppler 26.12.0                                                                   |
+| Engine proof of concept      | `vp run poc`                 | **19/19 steps passed**                                                                                 |
+| Production build             | `vp build`                   | succeeded; `dist/` 12 MiB; one chunk-size warning from engine chunks                                   |
+| Benchmarks                   | `vp run benchmark`           | 11 median benchmarks + redaction total (see [performance.md](performance.md))                          |
 
 ## Synthetic fixtures
 
@@ -200,6 +204,24 @@ The browser journeys run with Playwright's full page API because Vitest browser
 mode exposes only locators for this project and could not evaluate captured
 export bytes. No browser test is run in Chromium or WebKit (see
 [compatibility.md](compatibility.md)).
+
+### Deployed-bundle smoke test (`scripts/static-smoke.mjs`, `vp run deploy-smoke`)
+
+Serves `dist/` from a plain static file server (correct MIME types, immutable
+caching for `/assets/`, and the single-page fallback a static host uses) with no
+dev server and no preview plugin, then drives it with Playwright Firefox:
+
+1. a deep link (`/#/any/deep/link`) resolves to the app shell, not a 404;
+2. the sample document opens and renders — which also proves the engine's Web
+   Worker and WebAssembly asset load from the static output;
+3. a line is edited in place: opening the edit changes the page's own render,
+   the editor computes no background, border, shadow or padding, and the typed
+   line is written back;
+4. the document is saved into the in-app library, proving the browser store
+   works on the deployed origin.
+
+Latest result: **passed in ~3 s**, recorded as a screenshot in
+`/tmp/opencode/deploy-smoke.png` by the run. It is part of `vp run verify`.
 
 ### Independent verification (`scripts/verify-redaction.mjs`)
 

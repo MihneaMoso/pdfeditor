@@ -98,6 +98,18 @@ Design decisions and PoC evidence are recorded in [docs/architecture-decisions.m
 
 No MuPDF, pdf-lib or other PDF engine is installed. The emitted worker and `embedpdf.wasm` are self-hosted in `dist/assets/`; nothing is loaded from a CDN.
 
+## Deploying
+
+The build output is a static single-page app, so a static host is all it needs —
+no server runtime. On Vercel (`vercel.json` in the repository root):
+
+- Bun installs from the committed `bun.lock` (`bun install --frozen-lockfile`; the pinned toolchain lives in `devEngines`) and Vercel runs `bun run build`, which is `tsc -b && vp build`.
+- `dist/` is the output directory; every path that is not a static file in `dist/assets/` falls back to `index.html`, so deep links resolve to the app shell.
+- Hashed files under `/assets/` are cached immutably (a year); `index.html` is never cached, so a new deploy is picked up immediately. The rest of the responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` and `X-Frame-Options: SAMEORIGIN`.
+- No cross-origin isolation headers are set: the engine does not need shared memory, and COOP/COEP would only risk breaking popups and iframe embedding for nothing.
+
+`vp run deploy-smoke` checks that assumption before you push: it serves `dist/` from a plain static server exactly as described and opens, edits and saves a document in it.
+
 ## Known limitations (summary)
 
 - Existing page text cannot be rewritten inside its text objects (no engine operation does that). The Edit-text path removes the line's glyphs and writes the replacement as flattened page content: font matched by measurement, colour sampled, glyph origin measured; kerning and letter-spacing of the original content stream are not reproduced, and a font that cannot be named for new text falls back to the closest standard face. Editing is whole-line and not undoable; a save, close or document switch always writes back the line being edited.

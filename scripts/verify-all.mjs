@@ -17,6 +17,7 @@ const fast = process.argv.includes("--fast") || process.env.VERIFY_FAST === "1";
 
 const CHECKS = [
   { label: "format / lint / types", command: "./node_modules/.bin/vp", args: ["check"] },
+  { label: "project type check (tsc -b)", command: "./node_modules/.bin/tsc", args: ["-b"] },
   { label: "unit + PDF tests", command: "./node_modules/.bin/vp", args: ["test", "run"] },
   { label: "engine proof of concept", command: "./node_modules/.bin/vp", args: ["run", "poc"] },
   {
@@ -63,14 +64,30 @@ if (exitCode === 0 && !fast && process.env.E2E_SKIP !== "1") {
     command: "./node_modules/.bin/vp",
     args: ["run", "e2e"],
   });
+  if (e2e.code === 0) {
+    // The same production bundle a static host serves: a plain file server over
+    // `dist/`, no dev server, no preview plugin.
+    const smoke = await runCheck({
+      label: "deployed-bundle smoke",
+      command: "./node_modules/.bin/vpx",
+      args: ["scripts/static-smoke.mjs"],
+    });
+    e2e = {
+      label: "browser journeys + deployed bundle",
+      code: Math.max(e2e.code, smoke.code),
+      output: smoke.output,
+      ms: e2e.ms + smoke.ms,
+    };
+  }
   console.log(
-    `${e2e.code === 0 ? "ok  " : "FAIL"} ${"browser journeys".padEnd(30)} ${(e2e.ms / 1000).toFixed(1)}s`,
+    `${e2e.code === 0 ? "ok  " : "FAIL"} ${e2e.label.padEnd(30)} ${(e2e.ms / 1000).toFixed(1)}s`,
   );
   if (e2e.code !== 0) console.log(e2e.output.slice(-4000));
   exitCode = e2e.code === 0 ? 0 : 1;
 }
 
-const total = results.reduce((sum, result) => sum + result.ms, 0) / 1000;
+const total =
+  (results.reduce((sum, result) => sum + result.ms, 0) + (e2e === null ? 0 : e2e.ms)) / 1000;
 console.log(
   `--- ${exitCode === 0 ? "all checks passed" : "checks failed"} (${total.toFixed(1)}s) ---`,
 );
