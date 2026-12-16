@@ -316,32 +316,111 @@
   padding: 6px var(--space-2);
 }
 
-/* The desktop toolbar is a column; on a phone it is one thumb strip. */
+/* The desktop toolbar is a column; on a phone it is a stack of two strips:
+   the tools, then the active tool's properties. */
 .mobile__tools .toolbar {
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-2);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
   padding: 0;
   border: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
   scrollbar-width: none;
-  overscroll-behavior-x: contain;
-  -webkit-overflow-scrolling: touch;
-}
-
-.mobile__tools .toolbar::-webkit-scrollbar {
-  display: none;
 }
 
 .mobile__tools .toolbar__tools {
   display: flex;
+  /* One row that scrolls sideways, rather than a stack of wrapped rows: the
+     tools stay where a thumb left them. */
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  height: 56px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.mobile__tools .toolbar__tools::-webkit-scrollbar {
+  display: none;
+}
+
+/* A fade at the right edge: the strips scroll, and without a hint the tools and
+   properties past the edge look like the end of the list. */
+.mobile__tools .toolbar__tools,
+.mobile__tools .toolbar__properties {
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+
+/* The tool's own properties — font, size, alignment, colour, stroke — as a
+   thumb-sized strip that scrolls sideways. Nothing the desktop can style is
+   hidden on a phone; the labels are visually hidden but stay the controls'
+   accessible names, and the value each control holds is on the control. */
+.mobile__tools .toolbar__properties {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+  height: 52px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.mobile__tools .toolbar__properties::-webkit-scrollbar {
+  display: none;
+}
+
+.mobile__tools .toolbar__properties > * {
+  flex: 0 0 auto;
+}
+
+.mobile__tools .toolbar__properties .field {
+  flex-direction: row;
   align-items: center;
   gap: 6px;
 }
 
+/* Visually hidden, still the accessible name of the control it labels. */
+.mobile__tools .toolbar__properties .field__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.mobile__tools .toolbar__properties .select {
+  width: auto;
+  min-width: 96px;
+  min-height: 36px;
+}
+
+.mobile__tools .toolbar__properties .range {
+  width: 92px;
+}
+
+.mobile__tools .toolbar__properties .swatches {
+  flex-wrap: nowrap;
+}
+
+.mobile__tools .toolbar__properties .swatch {
+  width: 30px;
+  height: 30px;
+}
+
 .mobile__tools .toolbar__group {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 2px;
   padding: 0 6px;
@@ -360,10 +439,9 @@
   touch-action: manipulation;
 }
 
-.mobile__tools .toolbar__hint,
-.mobile__tools .toolbar__style {
-  /* The hint and the per-tool styling panel live in the tool sheets on a
-     phone; they would push the tools off screen here. */
+.mobile__tools .toolbar__hint {
+  /* The tool strip carries the tools and the active tool's properties; the
+     desktop's explanatory line would push them off the screen. */
   display: none;
 }
 
@@ -438,6 +516,16 @@
   font-size: var(--text-xs);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+}
+
+/* The save sheet, over the top bar's Save button. */
+.mobile__sheet--overlay {
+  inset: auto var(--space-2) auto auto;
+  width: min(320px, calc(100vw - 2 * var(--space-2)));
+  top: calc(56px + env(safe-area-inset-top));
+  max-height: 70dvh;
+  border-radius: var(--radius-lg);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 /* Search floats instead of covering: the page stays visible and touchable. */

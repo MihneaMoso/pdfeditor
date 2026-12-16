@@ -198,6 +198,27 @@ function SaveButton({
   onOpen(open: boolean): void;
 }) {
   const state = useStore(session.store, (value) => value);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+
+  // Escape closes it, and a tap anywhere outside does too: a sheet that only
+  // its own button can dismiss leaves a phone user stuck.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") onOpen(false);
+    };
+    const onPointerDown = (event: PointerEvent): void => {
+      if (sheetRef.current?.contains(event.target as Node) === true) return;
+      onOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [open, onOpen]);
+
   return (
     <div className="mobile__save">
       <Button
