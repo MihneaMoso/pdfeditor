@@ -1,0 +1,992 @@
+/**
+ * The document stage.
+ *
+ * Virtualised, so a 150-page fixture mounts only the pages the viewport touches.
+ * Owns the pointer interactions that turn a drag into a real PDF edit, and the
+ * overlay geometry that shows selection, pending redactions and search results.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AnnotationRef, PdfQuad, PdfRotation, TextLayout } from "@embedpdf/engine";
+
+import { useStore } from "../../lib/store.ts";
+import type { PageBox, PagePoint, PdfPageInfo } from "../../pdf/engine/types.ts";
+import { widgetRectOf } from "../../pdf/engine/types.ts";
+import type { DocumentSession, ResolvedLineStyle, TextEditTarget } from "../documents/session.ts";
+import { fontBoxMetrics } from "../text-edit/font-metrics.ts";
+import {
+  layoutPages,
+  offsetForPage,
+  pageAtOffset,
+  visibleRange,
+  type PageLayout,
+  type PagePlacement,
+} from "./page-layout.ts";
+import { FormWidget } from "../forms/form-widget.tsx";
+import { PageSurface, quadToPixels, overlayMatrix } from "./page-surface.tsx";
+import { fontFaceCss } from "../annotations/tools.ts";
+
+export interface PdfStageProps {
+  session: DocumentSession;
+  /** Set while a drag is in progress, so the page organizer can disable itself. */
+  onBusyChange?(busy: boolean): void;
+}
+
+type DragState =
+  | { kind: "none" }
+  | {
+      kind: "drag";
+      tool: string;
+      pageIndex: number;
+      start: PagePoint;
+      current: PagePoint;
+      points: PagePoint[];
+    }
+  | {
+      kind: "pan";
+      startY: number;
+      startX: number;
+      scrollTop: number;
+      scrollLeft: number;
+    };
+
+interface PageText {
+  layout: TextLayout | null;
+  loading: boolean;
+}
+
+/** The smallest box that covers every segment of a line. */
+function unionOfRects(rects: readonly PageBox[]): PageBox {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const rect of rects) {
+    minX = Math.min(minX, rect.x);
+    minY = Math.min(minY, rect.y);
+    maxX = Math.max(maxX, rect.x + rect.width);
+    maxY = Math.max(maxY, rect.y + rect.height);
+  }
+  if (!Number.isFinite(minX)) return { x: 0, y: 0, width: 0, height: 0 };
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+/** The largest font size among the layout runs a character range touches. */
+function fontSizeForRange(layout: TextLayout, range: { start: number; count: number }): number {
+  let size = 0;
+  const runs = layout.runs as ReadonlyArray<{
+    start: number;
+    glyphs: readonly unknown[];
+    fontSize?: number;
+  }>;
+  const from = range.start;
+  const to = range.start + range.count;
+  for (const run of runs) {
+    const runEnd = run.start + run.glyphs.length;
+    if (runEnd <= from || run.start >= to) continue;
+    if (run.fontSize !== undefined) size = Math.max(size, run.fontSize);
+  }
+  return size > 0 ? size : 11;
+}
+
+/** Map a page-space box to CSS pixels for one page placement, rotation included. */
+function pageBoxToCss(
+  placement: PagePlacement,
+  rect: PageBox,
+): {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** Degrees the page's reading direction is turned on screen. */
+  angle: number;
+} {
+  const transform = overlayMatrix(
+    placement.page,
+    placement.renderWidth,
+    placement.page.rotation as PdfRotation,
+  );
+  // renderWidth is device pixels; the page element is CSS pixels.
+  const ratio = placement.renderWidth / placement.cssWidth;
+  const toCss = (point: PagePoint): { x: number; y: number } => {
+    const pixel = transform.pageToPixels(point);
+    return { x: pixel.x / ratio, y: pixel.y / ratio };
+  };
+  const tl = toCss({ x: rect.x, y: rect.y });
+  const tr = toCss({ x: rect.x + rect.width, y: rect.y });
+  const bl = toCss({ x: rect.x, y: rect.y + rect.height });
+  return {
+    left: tl.x,
+    top: tl.y,
+    width: Math.hypot(tr.x - tl.x, tr.y - tl.y),
+    height: Math.hypot(bl.x - tl.x, bl.y - tl.y),
+    angle: (Math.atan2(tr.y - tl.y, tr.x - tl.x) * 180) / Math.PI,
+  };
+}
+
+export function PdfStage({ session, onBusyChange }: PdfStageProps) {
+  const state = useStore(session.store, (value) => value);
+  const document = session.document;
+  const [layout, setLayout] = useState<PageLayout>(() => layoutPages([], state.scale, 1));
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const [scrollTop, setScrollTop] = useState(0);
+  const [drag, setDrag] = useState<DragState>({ kind: "none" });
+  const [texts, setTexts] = useState<Map<string, PageText>>(new Map());
+  const [selection, setSelection] = useState<{
+    pageIndex: number;
+    segments: Array<{ rect: PageBox; quad: PdfQuad }>;
+  } | null>(null);
+  const [editingBox, setEditingBox] = useState<{
+    pageIndex: number;
+    ref: AnnotationRef | null;
+    rect: PageBox;
+  } | null>(null);
+  const [editingText, setEditingText] = useState("");
+  // One line of existing text, open for editing in place. Its text, measured
+  // look and caret position live in the session, because the write back is a
+  // document operation every path (save, close, unmount) can trigger.
+  const textEdit = state.textEdit.editing;
+  const textEditStyle = state.textEdit.style;
+  const textEditValue = state.textEdit.value;
+  const textEditError = state.textEdit.error;
+  const textEditBusy = state.textEdit.replacing;
+  const textEditCaret = state.textEdit.caret;
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  /** Tracks page changes that came from the user scrolling, not navigation. */
+  const navigatedPageRef = useRef(0);
+  const scrollDrivenPageRef = useRef<number | null>(null);
+  const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
+
+  // ---- page layout ------------------------------------------------------
+  useEffect(() => {
+    setLayout(layoutPages(state.pages, state.scale, dpr));
+  }, [state.pages, state.scale, dpr]);
+
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (node === null) return;
+    const measure = (): void => setViewport({ width: node.clientWidth, height: node.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  // Keep fit modes correct when the container changes size.
+  useEffect(() => {
+    if (viewport.width > 0 && viewport.height > 0) {
+      session.applyFit({ width: viewport.width, height: viewport.height });
+    }
+  }, [session, viewport.width, viewport.height, layout.placements.length]);
+
+  // Follow the active search result.
+  useEffect(() => {
+    const { matches, activeIndex } = state.search;
+    if (matches.length === 0) return;
+    const match = matches[activeIndex];
+    if (match === undefined) return;
+    const node = scrollRef.current;
+    if (node === null) return;
+    const target = offsetForPage(layout, match.pageIndex);
+    if (target < node.scrollTop || target > node.scrollTop + node.clientHeight * 0.4) {
+      node.scrollTo({ top: target, behavior: "smooth" });
+    }
+  }, [state.search, layout]);
+
+  // Follow an explicit page change (page-number input, previous/next, thumbnail
+  // or a search jump), while leaving scroll-driven page changes alone.
+  useEffect(() => {
+    if (state.currentPage === navigatedPageRef.current) return;
+    if (scrollDrivenPageRef.current === state.currentPage) {
+      scrollDrivenPageRef.current = null;
+      navigatedPageRef.current = state.currentPage;
+      return;
+    }
+    navigatedPageRef.current = state.currentPage;
+    const node = scrollRef.current;
+    if (node === null) return;
+    node.scrollTo({ top: offsetForPage(layout, state.currentPage), behavior: "auto" });
+  }, [state.currentPage, layout]);
+
+  const range = useMemo(
+    () => visibleRange(layout, scrollTop, viewport.height || 800, 2),
+    [layout, scrollTop, viewport.height],
+  );
+
+  const onScroll = useCallback(() => {
+    const node = scrollRef.current;
+    if (node === null) return;
+    setScrollTop(node.scrollTop);
+    const index = pageAtOffset(layout, node.scrollTop);
+    if (index !== state.currentPage) {
+      scrollDrivenPageRef.current = index;
+      session.setCurrentPage(index);
+    }
+  }, [layout, session, state.currentPage]);
+
+  // ---- text layouts, loaded once per page and content revision ----------
+  // A write (a replacement, a redaction) changes a page's text geometry, so
+  // the cache is keyed by the session's content revision as well: hit-testing
+  // can never use a layout from a revision the page no longer has.
+  const loadLayout = useCallback(
+    async (page: PdfPageInfo): Promise<TextLayout | null> => {
+      const key = `${JSON.stringify(page.ref)}|${state.contentRevision}`;
+      const cached = texts.get(key);
+      if (cached !== undefined) return cached.layout;
+      setTexts((current) => new Map(current).set(key, { layout: null, loading: true }));
+      try {
+        const layoutForPage = await document.page(page.ref).text.layout();
+        setTexts((current) => new Map(current).set(key, { layout: layoutForPage, loading: false }));
+        return layoutForPage;
+      } catch {
+        setTexts((current) => new Map(current).set(key, { layout: null, loading: false }));
+        return null;
+      }
+    },
+    [document, state.contentRevision, texts],
+  );
+
+  /**
+   * Read the visual line under the pointer and open the in-place editor, with
+   * the caret at the character nearest the click — like placing the text
+   * cursor in a word processor. The whole line is targeted on commit, so
+   * replacing it cannot leave half a word behind.
+   *
+   * The line is read from the engine on every click, never from a cached
+   * layout: a write (this session's own replacement, an undo) changes the
+   * page's text, and an editor opened on geometry that no longer exists would
+   * ask the session to redact the wrong area.
+   */
+  const beginTextEdit = useCallback(
+    async (pageIndex: number, point: PagePoint): Promise<void> => {
+      const page = state.pages[pageIndex];
+      if (page === undefined) return;
+      // A click that just committed another line has started that write. Wait
+      // for it to land, so the line is read as the document now has it.
+      for (let spin = 0; spin < 150 && session.store.get().textEdit.replacing; spin++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      let pageLayout: TextLayout;
+      let line: { start: number; count: number };
+      let text: string;
+      try {
+        pageLayout = await document.page(page.ref).text.layout();
+        const found = pageLayout.lineAt(point);
+        if (found === null) return;
+        line = found;
+        text = await document.page(page.ref).text.slice(line);
+      } catch {
+        return;
+      }
+      const segments = pageLayout.segments(line);
+      if (segments.length === 0) return;
+      // An empty line at the click point means the two reads straddled a
+      // write; there is nothing to edit if the line has no text left.
+      if (text.trim() === "") return;
+      const rect = unionOfRects(segments.map((segment) => segment.rect));
+      // Place the caret before the character under the pointer; clicking in a
+      // gap between glyphs falls back to the end of the line.
+      let initialCaret = text.length;
+      const charIndex = pageLayout.charAt(point);
+      if (charIndex !== null) {
+        const offset = charIndex - line.start;
+        if (offset >= 0 && offset <= text.length) initialCaret = offset;
+      }
+      const target: TextEditTarget = {
+        pageIndex,
+        rect,
+        quadPoints: segments.map((segment) => segment.quad),
+        text,
+        fontSize: fontSizeForRange(pageLayout, line),
+      };
+      setSelection(null);
+      // The session measures the line, removes its glyphs and opens the
+      // editor: the page then draws exactly this line's text, in its own font,
+      // colour and position, and the user types over it.
+      await session.beginLineEdit(target, initialCaret);
+    },
+    [document, session, state.pages],
+  );
+
+  /**
+   * Write the open line back. Every path that could leave a line half written
+   * calls this: clicking away, Enter or Escape in the editor, unmounting the
+   * workspace, closing the session, saving.
+   */
+  const commitTextEdit = useCallback(async (): Promise<void> => {
+    await session.commitLineEdit();
+  }, [session]);
+
+  // ---- annotations, loaded lazily for the overlay -----------------------
+  useEffect(() => {
+    if (state.status === "ready") void session.refreshAnnotations();
+  }, [session, state.status]);
+
+  // ---- pointer interactions ---------------------------------------------
+  const beginDrag = useCallback(
+    (pageIndex: number, point: PagePoint, tool: string) => {
+      setDrag({ kind: "drag", tool, pageIndex, start: point, current: point, points: [point] });
+      onBusyChange?.(true);
+    },
+    [onBusyChange],
+  );
+
+  const handlePointerDown = useCallback(
+    (event: React.PointerEvent, pageIndex: number, point: PagePoint) => {
+      const tool = state.activeTool;
+      if (event.button !== 0 && event.pointerType === "mouse") return;
+      (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
+
+      if (tool === "pan") {
+        const node = scrollRef.current;
+        setDrag({
+          kind: "pan",
+          startY: event.clientY,
+          startX: event.clientX,
+          scrollTop: node?.scrollTop ?? 0,
+          scrollLeft: node?.scrollLeft ?? 0,
+        });
+        onBusyChange?.(true);
+        return;
+      }
+      if (tool === "textedit") {
+        // The editor opens on the line under the pointer; no drag is needed.
+        event.preventDefault();
+        void beginTextEdit(pageIndex, point);
+        return;
+      }
+      if (tool === "select") {
+        setSelection(null);
+        beginDrag(pageIndex, point, "select");
+        return;
+      }
+      if (
+        tool === "highlight" ||
+        tool === "underline" ||
+        tool === "strikeout" ||
+        tool === "redact"
+      ) {
+        setSelection(null);
+        beginDrag(pageIndex, point, tool);
+        return;
+      }
+      beginDrag(pageIndex, point, tool);
+    },
+    [beginDrag, beginTextEdit, onBusyChange, state.activeTool],
+  );
+
+  /** Double-clicking existing text edits it, in the read-oriented tools. */
+  const handleDoubleClick = useCallback(
+    (event: React.MouseEvent, pageIndex: number, point: PagePoint) => {
+      const tool = state.activeTool;
+      if (tool !== "select" && tool !== "pan" && tool !== "textedit") return;
+      event.preventDefault();
+      void beginTextEdit(pageIndex, point);
+    },
+    [beginTextEdit, state.activeTool],
+  );
+
+  const handlePointerMove = useCallback(
+    (event: React.PointerEvent, pageIndex: number, point: PagePoint) => {
+      setDrag((current) => {
+        if (current.kind === "pan") {
+          const node = scrollRef.current;
+          if (node !== null) {
+            node.scrollTop = current.scrollTop - (event.clientY - current.startY);
+            node.scrollLeft = current.scrollLeft - (event.clientX - current.startX);
+          }
+          return current;
+        }
+        if (current.kind !== "drag" || current.pageIndex !== pageIndex) return current;
+        if (current.tool === "ink") {
+          return { ...current, current: point, points: [...current.points, point] };
+        }
+        return { ...current, current: point };
+      });
+    },
+    [],
+  );
+
+  const finishDrag = useCallback(
+    async (event: React.PointerEvent, pageIndex: number, point: PagePoint) => {
+      const current = drag;
+      setDrag({ kind: "none" });
+      onBusyChange?.(false);
+      if (current.kind !== "drag") return;
+      const page = state.pages[pageIndex];
+      if (page === undefined) return;
+      const style = state.toolStyle;
+      const { tool, start, points } = current;
+      const end = point;
+
+      const box: PageBox = {
+        x: Math.min(start.x, end.x),
+        y: Math.min(start.y, end.y),
+        width: Math.abs(end.x - start.x),
+        height: Math.abs(end.y - start.y),
+      };
+
+      try {
+        if (
+          tool === "select" ||
+          tool === "highlight" ||
+          tool === "underline" ||
+          tool === "strikeout" ||
+          tool === "redact"
+        ) {
+          // A click (no drag) on text with the select tool enters in-place
+          // editing automatically — no tool switch, no dialog.
+          if (tool === "select" && box.width < 2 && box.height < 2) {
+            void beginTextEdit(pageIndex, point);
+            return;
+          }
+          const pageLayout = await loadLayout(page);
+          if (pageLayout === null) return;
+          const from = pageLayout.charAt(start);
+          const to = pageLayout.charAt(end);
+          let range = null;
+          if (from !== null && to !== null) {
+            range = { start: Math.min(from, to), count: Math.abs(to - from) + 1 };
+          } else if (from !== null) {
+            const word = pageLayout.wordAt(from);
+            if (word !== null) range = word;
+          }
+          if (range === null) {
+            if (tool === "redact" && box.width > 2 && box.height > 2) {
+              await session.addRedactionMark({
+                pageIndex,
+                rect: box,
+                fromText: false,
+              });
+            }
+            return;
+          }
+          const segments = pageLayout.segments(range).map((segment) => ({
+            rect: segment.rect,
+            quad: segment.quad,
+          }));
+          setSelection({ pageIndex, segments });
+          if (tool === "select") return;
+
+          if (tool === "redact") {
+            await session.addRedactionMark({
+              pageIndex,
+              rect: box,
+              fromText: true,
+              quadPoints: segments.map((segment) => segment.quad),
+            });
+            return;
+          }
+
+          const subtype =
+            tool === "highlight" ? "highlight" : tool === "underline" ? "underline" : "strikeout";
+          await session.createAnnotation(page.ref, {
+            subtype,
+            quadPoints: segments.map((segment) => segment.quad) as never,
+            color: subtype === "highlight" ? "#ffd400" : style.color,
+          } as never);
+          return;
+        }
+
+        if (box.width < 2 || box.height < 2) return;
+
+        if (tool === "freetext") {
+          const created = await session.createAnnotation(page.ref, {
+            subtype: "free-text",
+            box,
+            contents: "",
+            fontSize: style.fontSize,
+            fontFamily: style.fontFamily,
+            textAlign: style.textAlign,
+            fontColor: "#101828",
+            color: style.color,
+            strokeWidth: 0,
+          } as never);
+          if (created !== null) {
+            setEditingBox({ pageIndex, ref: created.ref, rect: box });
+            setEditingText("");
+          }
+          return;
+        }
+
+        if (tool === "square" || tool === "circle") {
+          await session.createAnnotation(page.ref, {
+            subtype: tool,
+            box,
+            color: style.color,
+            interiorColor: style.fillColor,
+            strokeWidth: style.strokeWidth,
+            opacity: style.opacity,
+          } as never);
+          return;
+        }
+
+        if (tool === "line") {
+          await session.createAnnotation(page.ref, {
+            subtype: "line",
+            linePoints: { start, end },
+            color: style.color,
+            strokeWidth: style.strokeWidth,
+          } as never);
+          return;
+        }
+
+        if (tool === "ink") {
+          if (points.length < 2) return;
+          await session.createAnnotation(page.ref, {
+            subtype: "ink",
+            inkList: [points],
+            color: style.color,
+            strokeWidth: style.strokeWidth,
+            opacity: style.opacity,
+          } as never);
+          return;
+        }
+
+        if (tool === "redact") {
+          await session.addRedactionMark({ pageIndex, rect: box, fromText: false });
+          return;
+        }
+
+        if (tool === "stamp" || tool === "signature") {
+          // Images are placed through the toolbar's file picker, not by dragging.
+          return;
+        }
+      } finally {
+        event;
+      }
+    },
+    [beginTextEdit, drag, loadLayout, session, state.pages, state.toolStyle],
+  );
+
+  // ---- overlays ---------------------------------------------------------
+  const renderOverlay = useCallback(
+    (placement: PagePlacement): React.ReactNode => {
+      if (placement.page.size.width === 0) return null;
+      const transform = overlayMatrix(
+        placement.page,
+        placement.renderWidth,
+        placement.page.rotation as PdfRotation,
+      );
+      const parts: React.ReactNode[] = [];
+
+      // Search highlights
+      for (const [index, match] of state.search.matches.entries()) {
+        if (match.pageIndex !== placement.index) continue;
+        const active = index === state.search.activeIndex;
+        for (const segment of match.segments) {
+          parts.push(
+            <polygon
+              key={`search-${index}-${parts.length}`}
+              points={quadToPixels(transform, segment.quad as PdfQuad)}
+              className={
+                active ? "overlay-hit overlay-hit--active" : "overlay-hit overlay-hit--result"
+              }
+            />,
+          );
+        }
+      }
+
+      // Live text selection
+      if (selection !== null && selection.pageIndex === placement.index) {
+        for (const [index, segment] of selection.segments.entries()) {
+          parts.push(
+            <polygon
+              key={`selection-${index}`}
+              points={quadToPixels(transform, segment.quad as PdfQuad)}
+              className="overlay-selection"
+            />,
+          );
+        }
+      }
+
+      // Pending redaction marks
+      for (const [index, mark] of state.redaction.marks.entries()) {
+        if (mark.pageIndex !== placement.index) continue;
+        const box = transform.pageToPixels(mark.rect);
+        parts.push(
+          <g key={`redact-${index}`} className="overlay-redaction">
+            <rect x={box.x} y={box.y} width={box.width} height={box.height} />
+            {mark.fromText ? null : (
+              <text x={box.x + 6} y={box.y + 14} className="overlay-redaction__label">
+                pending
+              </text>
+            )}
+          </g>,
+        );
+      }
+
+      // The annotation the user is dragging, before it exists
+      if (drag.kind === "drag" && drag.pageIndex === placement.index) {
+        const box = transform.pageToPixels({
+          x: Math.min(drag.start.x, drag.current.x),
+          y: Math.min(drag.start.y, drag.current.y),
+          width: Math.abs(drag.current.x - drag.start.x),
+          height: Math.abs(drag.current.y - drag.start.y),
+        });
+        const isRedact = drag.tool === "redact";
+        parts.push(
+          <rect
+            key="drag"
+            x={box.x}
+            y={box.y}
+            width={box.width}
+            height={box.height}
+            className={isRedact ? "overlay-drag overlay-drag--redact" : "overlay-drag"}
+          />,
+        );
+        if (drag.tool === "ink" && drag.points.length > 1) {
+          const path = drag.points
+            .map((point, index) => {
+              const pixel = transform.pageToPixels(point);
+              return `${index === 0 ? "M" : "L"}${pixel.x} ${pixel.y}`;
+            })
+            .join(" ");
+          parts.push(
+            <path
+              key="ink"
+              d={path}
+              className="overlay-drag overlay-drag--ink"
+              strokeWidth={state.toolStyle.strokeWidth}
+              stroke={state.toolStyle.color}
+            />,
+          );
+        }
+      }
+
+      return parts;
+    },
+    [drag, selection, state.redaction.marks, state.search, state.toolStyle],
+  );
+
+  // ---- form widgets + the in-place line editor ---------------------------
+  const renderHtmlOverlay = (placement: PagePlacement): React.ReactNode => {
+    const fields = state.forms;
+    const nodes: React.ReactNode[] = [];
+    if (fields !== null) {
+      for (const field of fields) {
+        for (const widget of field.widgets ?? []) {
+          const page = widget.page;
+          if (page === undefined) continue;
+          if (JSON.stringify(page) !== JSON.stringify(placement.page.ref)) continue;
+          nodes.push(
+            <FormWidget
+              key={`${field.name}-${nodes.length}`}
+              field={field}
+              scale={state.scale}
+              rect={widgetRectOf(widget)}
+              onValue={(value) => void session.setFormValue(field.ref, value)}
+            />,
+          );
+        }
+      }
+    }
+    if (textEdit !== null && textEdit.pageIndex === placement.index) {
+      nodes.push(
+        <TextLineEditor
+          key="text-edit"
+          placement={placement}
+          target={textEdit}
+          style={textEditStyle}
+          value={textEditValue}
+          busy={textEditBusy}
+          error={textEditError}
+          initialCaret={textEditCaret}
+          onChange={(value) => session.setTextEditValue(value)}
+          onCommit={() => void commitTextEdit()}
+        />,
+      );
+    }
+    return nodes.length === 0 ? null : <>{nodes}</>;
+  };
+
+  const pages = [];
+  for (let index = range.first; index <= range.last; index++) {
+    const placement = layout.placements[index];
+    if (placement === undefined) continue;
+    pages.push(
+      <PageSurface
+        key={index}
+        document={document}
+        placement={placement}
+        viewRotation={placement.page.rotation as PdfRotation}
+        htmlOverlay={renderHtmlOverlay(placement)}
+        onPointerDown={(event, point) => handlePointerDown(event, index, point)}
+        onPointerMove={(event, point) => handlePointerMove(event, index, point)}
+        onPointerUp={(event, point) => void finishDrag(event, index, point)}
+        onDoubleClick={(event, point) => handleDoubleClick(event, index, point)}
+      >
+        {renderOverlay(placement)}
+      </PageSurface>,
+    );
+  }
+
+  useEffect(() => {
+    if (state.status === "ready") void session.loadForms();
+  }, [session, state.status]);
+
+  return (
+    <div className="stage" ref={scrollRef} onScroll={onScroll} data-tool={state.activeTool}>
+      <div
+        className="stage__pages"
+        style={{ height: layout.totalHeight, width: layout.contentWidth }}
+      >
+        {pages}
+        {editingBox !== null ? (
+          <FreeTextEditor
+            box={editingBox}
+            scale={state.scale}
+            text={editingText}
+            onChange={setEditingText}
+            onCancel={() => {
+              setEditingBox(null);
+              setEditingText("");
+            }}
+            onCommit={async () => {
+              const page = state.pages[editingBox.pageIndex];
+              if (page === undefined) return;
+              if (editingBox.ref === null) {
+                await session.createAnnotation(page.ref, {
+                  subtype: "free-text",
+                  box: editingBox.rect,
+                  contents: editingText,
+                } as never);
+              } else {
+                await session.updateAnnotation(page.ref, editingBox.ref, { contents: editingText });
+              }
+              setEditingBox(null);
+              setEditingText("");
+            }}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* In-place text editor — the line's own text, not a box over it         */
+/* ------------------------------------------------------------------ */
+
+interface TextLineEditorProps {
+  placement: PagePlacement;
+  target: TextEditTarget;
+  /** The line's measured font and ink; `null` keeps the neutral default. */
+  style: ResolvedLineStyle | null;
+  value: string;
+  busy: boolean;
+  error: string | null;
+  /** Caret position within the line text when the editor opens. */
+  initialCaret: number;
+  onChange(value: string): void;
+  onCommit(): void;
+}
+
+/**
+ * The line's own text, being typed over.
+ *
+ * The original glyphs were removed from the page when the editor opened, so
+ * this textarea is the only thing that draws the line: it is positioned over
+ * the line's exact geometry, in the line's own typeface, type size and ink
+ * colour, at the line's measured glyph origin. It draws no background, no
+ * border, no shadow and no padding — nothing but text, exactly where the
+ * page's text was, with the caret where the user clicked. Typing re-draws the
+ * line; committing writes what is typed back into the page content as real,
+ * searchable PDF text.
+ *
+ * There is no dialog, no toolbar, no confirm button: Enter, Escape or clicking
+ * anywhere else writes the line. Editing never changes the line's formatting.
+ */
+function TextLineEditor({
+  placement,
+  target,
+  style,
+  value,
+  busy,
+  error,
+  initialCaret,
+  onChange,
+  onCommit,
+}: TextLineEditorProps) {
+  const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  const box = useMemo(() => pageBoxToCss(placement, target.rect), [placement, target.rect]);
+
+  // CSS pixels per page point for this placement; the line's own type size is
+  // reproduced exactly, so the text never changes size while it is edited.
+  const scale = placement.cssWidth / placement.page.size.width;
+  const fontPx = Math.max(9, target.fontSize * scale);
+  const face = useMemo(() => fontFaceCss(style?.fontFamily ?? "helvetica"), [style]);
+  const ink = style?.color ?? "#1a1712";
+
+  // The line height comes from the resolved font's own ascent and descent, so
+  // the textarea's first line box starts exactly where the engine put the
+  // original glyphs' line box — the glyph origin, not an approximation.
+  const metrics = useMemo(
+    () => fontBoxMetrics(face.fontFamily, face.fontWeight, face.fontStyle, fontPx),
+    [face, fontPx],
+  );
+  const lineHeightPx = metrics.lineHeight;
+
+  // The line is drawn from its measured glyph origin, by the same offsets the
+  // session uses when it writes the line back into the page content: while
+  // typing and after the write, the text is in one place.
+  const fontSizeText = target.fontSize > 0 ? target.fontSize : 11;
+  const left = (target.rect.x - (style?.dxRatio ?? 0) * fontSizeText) * scale;
+  const top = target.rect.y * scale;
+
+  // Focus on open with the caret where the user clicked, and again once any
+  // in-flight write finishes — the editor can mount while the previous line's
+  // commit is still being written, with typing disabled meanwhile.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- caret applies on open
+  useEffect(() => {
+    const area = areaRef.current;
+    if (area === null || busy) return;
+    area.focus();
+    if (initialCaret >= 0) area.setSelectionRange(initialCaret, initialCaret);
+  }, [busy]);
+
+  // Clicking anywhere outside the editor writes the change. A document capture
+  // listener rather than blur alone: some browsers keep focus when a click
+  // lands on a non-focusable element, and the same click may legitimately open
+  // the editor on another line.
+  const commitRef = useRef(onCommit);
+  const busyRef = useRef(busy);
+  useEffect(() => {
+    commitRef.current = onCommit;
+    busyRef.current = busy;
+  });
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent): void => {
+      if (busyRef.current) return;
+      if (event.target instanceof Element && event.target.closest(".text-edit") !== null) return;
+      commitRef.current();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, []);
+
+  return (
+    <div
+      className="text-edit"
+      style={{
+        left: `${left}px`,
+        top: `${top}px`,
+        // As wide as the page allows, so a longer line extends instead of
+        // being clipped; the element itself paints nothing.
+        width: `${Math.max(24, placement.cssWidth - left)}px`,
+        height: `${lineHeightPx}px`,
+        transform: `rotate(${box.angle}deg)`,
+        transformOrigin: "top left",
+      }}
+      // Keep clicks inside the editor out of the canvas handlers: the select
+      // tool would otherwise start a selection drag or reset the line.
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+    >
+      <textarea
+        ref={areaRef}
+        aria-label={`Edit text on page ${target.pageIndex + 1}`}
+        rows={1}
+        spellCheck={false}
+        autoCapitalize="off"
+        autoCorrect="off"
+        value={value}
+        disabled={busy}
+        wrap="off"
+        style={{
+          fontSize: `${fontPx}px`,
+          lineHeight: `${lineHeightPx}px`,
+          color: ink,
+          fontFamily: face.fontFamily,
+          fontWeight: face.fontWeight,
+          fontStyle: face.fontStyle,
+        }}
+        onChange={(event) => onChange(event.target.value)}
+        onBlur={(event) => {
+          // Keyboard focus moving away (e.g. Tab) also commits; pointer-driven
+          // commits are handled by the document listener above.
+          const next = event.relatedTarget;
+          if (next instanceof Element && next.closest(".text-edit") !== null) return;
+          if (!busy) onCommit();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            // Escape saves, like clicking away — it must not reach the global
+            // handler that dismisses search results.
+            event.preventDefault();
+            event.stopPropagation();
+            onCommit();
+            return;
+          }
+          if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            // An IME composition confirms itself with Enter; that keystroke
+            // belongs to the composing text, not to a commit of the line.
+            // `keyCode === 229` catches the keystroke in browsers that deliver
+            // Safari's out-of-order composition end.
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            onCommit();
+          }
+        }}
+      />
+      {error !== null ? (
+        <p className="text-edit__error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* In-place free-text editor                                           */
+/* ------------------------------------------------------------------ */
+
+interface FreeTextEditorProps {
+  box: { pageIndex: number; ref: AnnotationRef | null; rect: PageBox };
+  /** CSS pixels per page point. */
+  scale: number;
+  text: string;
+  onChange(text: string): void;
+  onCancel(): void;
+  onCommit(): void;
+}
+
+function FreeTextEditor({ box, scale, text, onChange, onCancel, onCommit }: FreeTextEditorProps) {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    ref.current?.focus();
+  }, []);
+  return (
+    <div
+      className="freetext-editor"
+      style={{
+        left: `${box.rect.x * scale}px`,
+        top: `${box.rect.y * scale}px`,
+        width: `${Math.max(60, box.rect.width * scale)}px`,
+        height: `${Math.max(24, box.rect.height * scale)}px`,
+      }}
+    >
+      <textarea
+        ref={ref}
+        aria-label="Free text"
+        value={text}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") onCancel();
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) onCommit();
+        }}
+      />
+      <div className="freetext-editor__actions">
+        <button type="button" className="btn btn--small" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="btn btn--small btn--primary" onClick={onCommit}>
+          Add text
+        </button>
+      </div>
+    </div>
+  );
+}

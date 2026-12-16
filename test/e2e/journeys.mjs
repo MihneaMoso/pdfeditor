@@ -1,0 +1,789 @@
+/**
+ * End-to-end journeys.
+ *
+ * The real application, in a real browser, driven through Playwright: open a
+ * local PDF, view and navigate it, search, annotate, edit text in place, fill a
+ * form, reorganize pages, save to the three named destinations, and redact with
+ * a verified rewrite. The exported bytes are captured and asserted, so each
+ * journey proves the change reached the PDF rather than the screen.
+ *
+ * Journeys are declared with `journey(...)` and run at the bottom of the file,
+ * each in its own browser context and several at a time (`E2E_WORKERS`, default
+ * 3): they share nothing, so running them together is as reliable as running
+ * them one by one, and several times faster. Set `E2E_WORKERS=1` to run them
+ * one at a time.
+ *
+ * Run with `vp run e2e`.
+ */
+
+import { chromium, firefox, webkit } from "playwright";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const baseUrl = process.env.E2E_BASE_URL ?? "http://localhost:4173/";
+const outDir = resolve(root, "test-output");
+const browserName = process.env.E2E_BROWSER ?? "firefox";
+
+let passed = 0;
+let failed = 0;
+const failures = [];
+
+/**
+ * The journeys, declared here and run at the bottom of the file. Declaring them
+ * (rather than awaiting each in turn) lets the runner give every journey its
+ * own browser context and run several at once: each journey opens its own
+ * document, and nothing is shared but the process, so they cannot interfere.
+ */
+const journeys = [];
+
+function journey(name, fn) {
+  journeys.push({ name, fn });
+}
+
+function step(name, detail) {
+  console.log(`  ok   ${name}${detail === undefined ? "" : ` — ${detail}`}`);
+}
+
+function fail(name, error) {
+  failed++;
+  failures.push({ name, error });
+  console.log(`  FAIL ${name}: ${error?.message ?? error}`);
+}
+
+/** Install the download capture before any test runs. */
+async function installDownloadCapture(page) {
+  await page.addInitScript(() => {
+    const original = URL.createObjectURL.bind(URL);
+    window.__e2eDownload = undefined;
+    URL.createObjectURL = (blob) => {
+      void blob.arrayBuffer().then((buffer) => {
+        window.__e2eDownload = new Uint8Array(buffer);
+      });
+      return original(blob);
+    };
+  });
+}
+
+async function openFixture(page, name) {
+  await page.goto(baseUrl);
+  await page.getByRole("heading", { name: /open a pdf/i }).waitFor({ timeout: 30_000 });
+  await page.setInputFiles("[data-e2e-open]", resolve(root, "test", "fixtures", `${name}.pdf`));
+  await page.locator(".page__image").first().waitFor({ timeout: 45_000 });
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector(".page__image");
+      return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
+    },
+    undefined,
+    { timeout: 45_000 },
+  );
+}
+
+async function readCapturedBytes(page) {
+  return page
+    .evaluate(() => {
+      const bytes = window.__e2eDownload;
+      if (bytes === undefined) throw new Error("no export captured");
+      return Array.from(bytes);
+    })
+    .then((array) => new Uint8Array(array));
+}
+
+async function exportAndCapture(page) {
+  await page.evaluate(() => {
+    window.__e2eDownload = undefined;
+  });
+  // Downloading is one of the three named save destinations, behind the save
+  // menu: the primary button saves in the browser instead.
+  await page.getByRole("button", { name: "Save options" }).click();
+  await page.getByRole("menuitem", { name: /Download a copy/ }).click();
+  await page.waitForFunction(() => window.__e2eDownload !== undefined, undefined, {
+    timeout: 30_000,
+  });
+  await page
+    .getByRole("status")
+    .filter({ hasText: /all changes/i })
+    .waitFor({ timeout: 30_000 });
+  return readCapturedBytes(page);
+}
+
+/** The rendered page's pixels, kept in the browser for a later comparison. */
+async function rememberPagePixels(page) {
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector(".page__image");
+      return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
+    },
+    undefined,
+    { timeout: 45_000 },
+  );
+  await page.evaluate(() => {
+    const img = document.querySelector(".page__image");
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const context = canvas.getContext("2d");
+    context.drawImage(img, 0, 0);
+    window.__e2ePixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  });
+}
+
+/** Compare the page as rendered now against the remembered pixels. */
+async function comparePagePixels(page) {
+  return page.evaluate(() => {
+    const before = window.__e2ePixels;
+    const img = document.querySelector(".page__image");
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const context = canvas.getContext("2d");
+    context.drawImage(img, 0, 0);
+    const after = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let total = 0;
+    let count = 0;
+    let far = 0;
+    for (let index = 0; index < after.length; index += 4) {
+      const delta = Math.abs(after[index] - before[index]);
+      total += delta;
+      count++;
+      if (delta > 32) far++;
+    }
+    return { mean: total / count, farRatio: far / count, width: canvas.width };
+  });
+}
+
+/**
+ * Drag over the page using page-space points (72 dpi), converted to CSS pixels
+ * through the rendered canvas. Fixtures are 612×792 pt pages.
+ */
+async function dragOnPage(page, from, to) {
+  const canvas = page.locator(".page__canvas").first();
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("the page canvas is not on screen");
+  const natural = await page
+    .locator(".page__image")
+    .first()
+    .evaluate((img) => ({ width: img.naturalWidth, height: img.naturalHeight }));
+  // The engine renders at 96 dpi; one PDF point is 72/96 of a rendered pixel.
+  const pageWidth = natural.width * 0.75;
+  const pageHeight = natural.height * 0.75;
+  const scaleX = box.width / pageWidth;
+  const scaleY = box.height / pageHeight;
+  await page.mouse.move(box.x + from.x * scaleX, box.y + from.y * scaleY);
+  await page.mouse.down();
+  await page.mouse.move(box.x + to.x * scaleX, box.y + to.y * scaleY, { steps: 6 });
+  await page.mouse.up();
+}
+
+journey("open a local PDF and render it", async (page) => {
+  await openFixture(page, "simple");
+  const count = await page.locator(".page").count();
+  if (count !== 1) throw new Error(`expected 1 page, got ${count}`);
+  const width = await page
+    .locator(".page__image")
+    .first()
+    .evaluate((img) => img.naturalWidth);
+  if (width < 300) throw new Error(`the page rendered only ${width}px wide`);
+  await page
+    .getByRole("status")
+    .filter({ hasText: /all changes/i })
+    .waitFor();
+  step("open a local PDF and render it", `${width}px render`);
+});
+
+journey("navigate a document and page by number", async (page) => {
+  await openFixture(page, "multipage");
+  await page.getByText("/ 6").waitFor({ timeout: 30_000 });
+  await page.getByRole("textbox", { name: "Page number" }).fill("4");
+  await page.getByRole("textbox", { name: "Page number" }).press("Enter");
+  await page.locator('.page[data-page-index="3"]').waitFor({ timeout: 30_000 });
+  step("navigate pages by number", "landed on page 4");
+});
+
+journey("search the document and jump to a match", async (page) => {
+  await openFixture(page, "multipage");
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Chapter 3");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/1 match/).waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: /^Page 3/ }).click();
+  await page.locator(".overlay-hit").first().waitFor({ timeout: 30_000 });
+  step("search and highlight", "one match, highlighted");
+});
+
+journey("name every save destination", async (page) => {
+  await openFixture(page, "simple");
+  await page.getByRole("button", { name: "Save options" }).click();
+  const menu = page.getByRole("menu", { name: "Save options" });
+  await menu.waitFor({ timeout: 30_000 });
+  // Each entry says where the bytes go, so the user never has to guess.
+  await menu.getByRole("menuitem", { name: /Save in this browser/ }).waitFor();
+  await menu.getByRole("menuitem", { name: /Download a copy/ }).waitFor();
+  const disk = menu.getByRole("menuitem", { name: /Save over/ });
+  await disk.waitFor();
+  // This document came through the file input, not a writable disk handle, so
+  // writing over the original is honestly unavailable — and says why.
+  if (await disk.isEnabled()) throw new Error("save-over-disk is enabled without a disk handle");
+  if (!(await disk.innerText()).includes("not opened from a file this browser can write to")) {
+    throw new Error("the disabled disk save does not explain itself");
+  }
+  await page.getByRole("button", { name: "Save options" }).click();
+  step("save destinations", "browser, disk (unavailable, explained) and download");
+});
+
+journey("save in this browser and reopen the saved copy", async (page) => {
+  await openFixture(page, "simple");
+  // One real edit: replace a line in place, committed with Escape.
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Jane Doe");
+  await page.getByRole("button", { name: "Find" }).click();
+  const hit = page.locator(".overlay-hit").first();
+  await hit.waitFor({ timeout: 30_000 });
+  const hitBox = await hit.boundingBox();
+  if (hitBox === null) throw new Error("the search highlight is not on screen");
+  await page.mouse.click(hitBox.x + hitBox.width * 0.25, hitBox.y + hitBox.height / 2);
+  const editor = page.getByRole("textbox", { name: /Edit text on page/ });
+  await editor.waitFor({ timeout: 30_000 });
+  await editor.fill("Saved in the browser");
+  await editor.press("Escape");
+  await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
+
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page
+    .getByRole("status")
+    .filter({ hasText: /all changes saved/i })
+    .waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Save options" }).click();
+  await page.getByText(/Last save: Saved in this browser/).waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Save options" }).click();
+
+  // Reopen from the browser library: the edit is in the saved bytes, not only
+  // in the session that made it.
+  await page.goto(baseUrl);
+  await page.getByRole("heading", { name: /open a pdf/i }).waitFor({ timeout: 30_000 });
+  const entry = page.locator(".recent__open", { hasText: "simple.pdf" });
+  await entry.waitFor({ timeout: 30_000 });
+  await entry.click();
+  await page.locator(".page__image").first().waitFor({ timeout: 45_000 });
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Saved in the browser");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/1 match/).waitFor({ timeout: 30_000 });
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Jane Doe");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/no match for/i).waitFor({ timeout: 30_000 });
+  step("library save", "saved, reopened from the library, edit intact");
+});
+
+journey("add a free-text annotation that survives export", async (page) => {
+  await openFixture(page, "simple");
+  await page.getByRole("button", { name: "Text box" }).click();
+  await dragOnPage(page, { x: 80, y: 300 }, { x: 310, y: 380 });
+  const editor = page.getByRole("textbox", { name: "Free text" });
+  await editor.waitFor({ timeout: 30_000 });
+  await editor.fill("Approved by the reviewer");
+  await page.getByRole("button", { name: "Add text" }).click();
+  await page
+    .getByRole("status")
+    .filter({ hasText: /unsaved/i })
+    .waitFor({ timeout: 30_000 });
+
+  const bytes = await exportAndCapture(page);
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 8));
+  if (head !== "%PDF-1.7") throw new Error(`bad header ${head}`);
+  const text = new TextDecoder("latin1").decode(bytes);
+  if (!/\/Subtype\s*\/FreeText/.test(text))
+    throw new Error("no free-text annotation in the export");
+  await mkdir(outDir, { recursive: true });
+  await writeFile(resolve(outDir, "e2e-freetext.pdf"), bytes);
+  step("free-text annotation", `${bytes.byteLength} bytes exported`);
+});
+
+journey("highlight text over its real geometry", async (page) => {
+  await openFixture(page, "simple");
+  await page.getByRole("button", { name: "Highlight" }).click();
+  // Start inside the first line's glyphs and end inside the second line's.
+  await dragOnPage(page, { x: 75, y: 86 }, { x: 400, y: 116 });
+  await page.locator(".overlay-selection").first().waitFor({ timeout: 30_000 });
+  const bytes = await exportAndCapture(page);
+  const text = new TextDecoder("latin1").decode(bytes);
+  if (!/\/Subtype\s*\/Highlight/.test(text)) throw new Error("no highlight in the export");
+  if (!text.includes("/QuadPoints")) throw new Error("the highlight has no quad geometry");
+  step("highlight", `${bytes.byteLength} bytes exported`);
+});
+
+journey("fill a form field and export it", async (page) => {
+  await openFixture(page, "form");
+  await page.getByRole("button", { name: "Forms" }).click();
+  const field = page.getByRole("textbox", { name: /full_name/i }).first();
+  await field.waitFor({ timeout: 30_000 });
+  await field.fill("Ada Lovelace");
+  const bytes = await exportAndCapture(page);
+  const text = new TextDecoder("latin1").decode(bytes);
+  if (!text.includes("/AcroForm")) throw new Error("the export lost the form");
+  await writeFile(resolve(outDir, "e2e-form.pdf"), bytes);
+  step("form fill", `${bytes.byteLength} bytes exported`);
+});
+
+journey("show document information and export sanitized metadata", async (page) => {
+  await openFixture(page, "simple");
+  await page.evaluate(() => {
+    window.__e2eDownload = undefined;
+  });
+  await page.getByRole("button", { name: "Document information" }).click();
+  const dialog = page.getByRole("dialog", { name: "Document information" });
+  await dialog.getByText("Simple Text").waitFor({ timeout: 30_000 });
+  await dialog.getByText("Fixture Generator").waitFor({ timeout: 30_000 });
+  await dialog.getByRole("button", { name: /remove metadata and export/i }).click();
+  await dialog
+    .getByRole("group", { name: "Confirm metadata removal" })
+    .getByRole("button", { name: "Remove metadata and export" })
+    .click();
+  await dialog.getByText(/verified after export/i).waitFor({ timeout: 30_000 });
+  await page.waitForFunction(() => window.__e2eDownload !== undefined, undefined, {
+    timeout: 30_000,
+  });
+  const bytes = await readCapturedBytes(page);
+  const text = new TextDecoder("latin1").decode(bytes);
+  if (!text.startsWith("%PDF-")) throw new Error("sanitized export is not a PDF");
+  if (text.includes("Fixture Generator") || text.includes("Simple Text")) {
+    throw new Error("metadata survived the sanitized export");
+  }
+  await writeFile(resolve(outDir, "e2e-sanitized.pdf"), bytes);
+  step("metadata sanitization", `${bytes.byteLength} bytes rewritten and verified`);
+});
+
+journey("rotate and duplicate pages as document changes", async (page) => {
+  await openFixture(page, "multipage");
+  await page.getByRole("button", { name: "Organize" }).click();
+  await page.getByText(/page 1 of 6/i).waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Rotate right" }).click();
+  await page.getByText("90°").first().waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Duplicate pages" }).click();
+  await page.getByText(/of 7/i).waitFor({ timeout: 30_000 });
+  const bytes = await exportAndCapture(page);
+  const text = new TextDecoder("latin1").decode(bytes);
+  if (!/\/Count\s+7/.test(text)) throw new Error("the export does not have 7 pages");
+  await writeFile(resolve(outDir, "e2e-pages.pdf"), bytes);
+  step("page operations", `${bytes.byteLength} bytes exported`);
+});
+
+journey("reorder pages by dragging a thumbnail", async (page) => {
+  await openFixture(page, "multipage");
+  await page.getByRole("button", { name: "Organize" }).click();
+  await page.locator(".thumb").first().waitFor({ timeout: 30_000 });
+  const from = await page.locator(".thumb").last().boundingBox();
+  const to = await page.locator(".thumb").first().boundingBox();
+  if (from === null || to === null) throw new Error("thumbnails are not on screen");
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(1500);
+  const bytes = await exportAndCapture(page);
+  const text = new TextDecoder("latin1").decode(bytes);
+  if (!text.includes("/Type /Pages")) throw new Error("the export has no page tree");
+  step("drag reorder", `${bytes.byteLength} bytes exported`);
+});
+
+journey("apply a redaction, rewrite and report success", async (page) => {
+  await openFixture(page, "redaction-adversarial");
+  await page
+    .getByRole("navigation", { name: "Panels" })
+    .getByRole("button", { name: "Redact" })
+    .click();
+  await page
+    .getByRole("toolbar", { name: "Editing tools" })
+    .getByRole("button", { name: "Redact" })
+    .click();
+  // Cover the two "Target line" rows (y≈75..128 pt) on page 1.
+  await dragOnPage(page, { x: 95, y: 86 }, { x: 400, y: 116 });
+  await page.getByText(/still in the document/i).waitFor({ timeout: 30_000 });
+
+  await page.getByRole("button", { name: /apply 1 mark/i }).click();
+  await page.getByRole("button", { name: "Apply and remove" }).click();
+  // The app only reports success after reopening and verifying the export.
+  await page.getByText(/verified after export/i).waitFor({ timeout: 45_000 });
+  await page
+    .getByRole("status")
+    .filter({ hasText: /all changes/i })
+    .waitFor({ timeout: 45_000 });
+
+  const bytes = await readCapturedBytes(page);
+  const text = new TextDecoder("latin1").decode(bytes);
+  if (text.includes("CLASSIFIED")) throw new Error("the redacted text is in the output");
+  await writeFile(resolve(outDir, "e2e-redacted.pdf"), bytes);
+  step("redaction", `${bytes.byteLength} bytes rewritten and verified`);
+});
+
+journey("ask for a password, refuse a wrong one, then unlock", async (page) => {
+  await page.goto(baseUrl);
+  await page.setInputFiles("[data-e2e-open]", resolve(root, "test", "fixtures", "password.pdf"));
+  await page.getByRole("dialog", { name: /password protected/i }).waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await page.getByRole("alert").waitFor({ timeout: 30_000 });
+  await page.locator('input[type="password"]').fill("secret-fixture");
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await page.locator(".page__image").first().waitFor({ timeout: 30_000 });
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector(".page__image");
+      return img instanceof HTMLImageElement && img.naturalWidth > 0;
+    },
+    undefined,
+    { timeout: 30_000 },
+  );
+  step("password", "unlocked after a rejected attempt");
+});
+
+journey("undo and redo through the engine", async (page) => {
+  await openFixture(page, "simple");
+  await page.getByRole("button", { name: "Rectangle" }).click();
+  await dragOnPage(page, { x: 100, y: 300 }, { x: 210, y: 360 });
+  await page
+    .getByRole("status")
+    .filter({ hasText: /unsaved/i })
+    .waitFor({ timeout: 30_000 });
+  await page.locator("body").press("Control+z");
+  await page.waitForTimeout(600);
+  await page.locator("body").press("Control+y");
+  await page.waitForTimeout(600);
+  await page
+    .getByRole("status")
+    .filter({ hasText: /unsaved/i })
+    .waitFor({ timeout: 30_000 });
+  step("undo and redo", "rounded through the engine");
+});
+
+journey("open a second document and switch tabs", async (page) => {
+  await openFixture(page, "simple");
+  await page.setInputFiles("[data-e2e-open]", resolve(root, "test", "fixtures", "multipage.pdf"));
+  await page.waitForFunction(
+    () => {
+      const tabs = [...document.querySelectorAll(".tabs__tab")];
+      const multi = tabs.find((tab) => tab.textContent?.includes("multipage.pdf"));
+      return tabs.length === 2 && multi?.getAttribute("aria-selected") === "true";
+    },
+    undefined,
+    { timeout: 45_000 },
+  );
+  await page.locator('.page[data-page-index="0"]').first().waitFor({ timeout: 30_000 });
+  const tabs = page.locator(".tabs__tab");
+  if ((await tabs.count()) !== 2) throw new Error(`expected 2 tabs, got ${await tabs.count()}`);
+  await tabs.filter({ hasText: "simple.pdf" }).locator("button.tabs__label").click();
+  await page.waitForFunction(
+    () => {
+      const tab = [...document.querySelectorAll(".tabs__tab")].find((item) =>
+        item.textContent?.includes("simple.pdf"),
+      );
+      return tab?.getAttribute("aria-selected") === "true";
+    },
+    undefined,
+    { timeout: 30_000 },
+  );
+  await page.locator(".page").first().waitFor({ timeout: 30_000 });
+  step("multiple documents", "two tabs, switched between them");
+});
+
+journey("dismiss search highlights by clicking outside the panel", async (page) => {
+  await openFixture(page, "simple");
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("the agreement");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.locator(".overlay-hit").first().waitFor({ timeout: 30_000 });
+
+  // Click the page, well away from the search panel: the highlights go.
+  // Stay inside the viewport: the canvas box extends past the fold.
+  const canvas = page.locator(".page__canvas").first();
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("the page canvas is not on screen");
+  const viewport = page.viewportSize();
+  const clickY = Math.min(box.y + box.height * 0.7, (viewport?.height ?? 720) - 40);
+  await page.mouse.click(box.x + box.width / 2, clickY);
+  await page.waitForFunction(
+    () => document.querySelectorAll(".overlay-hit").length === 0,
+    undefined,
+    { timeout: 30_000 },
+  );
+
+  // Escape dismisses them too.
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("agreement");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.locator(".overlay-hit").first().waitFor({ timeout: 30_000 });
+  await page.getByRole("searchbox", { name: "Find in document" }).press("Escape");
+  await page.waitForFunction(
+    () => document.querySelectorAll(".overlay-hit").length === 0,
+    undefined,
+    { timeout: 30_000 },
+  );
+  step("search dismissal", "highlights clear on outside click and Escape");
+});
+
+journey("edit existing text in place and keep it after reopen", async (page) => {
+  await openFixture(page, "simple");
+  // Find the line through search so the click lands on real glyphs.
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Jane Doe");
+  await page.getByRole("button", { name: "Find" }).click();
+  const hit = page.locator(".overlay-hit").first();
+  await hit.waitFor({ timeout: 30_000 });
+  await hit.scrollIntoViewIfNeeded();
+  const hitBox = await hit.boundingBox();
+  if (hitBox === null) throw new Error("the search highlight is not on screen");
+  const imageBefore = await page.locator(".page__image").first().getAttribute("src");
+  await rememberPagePixels(page);
+
+  // No tool switch, no dialog: a plain click on the text (default Select
+  // tool) enters in-place editing, quarter-width across the highlight so the
+  // click lands inside the first word.
+  await page.mouse.click(hitBox.x + hitBox.width * 0.25, hitBox.y + hitBox.height / 2);
+
+  const editor = page.getByRole("textbox", { name: /Edit text on page/ });
+  await editor.waitFor({ timeout: 30_000 });
+
+  // The text is edited in place, not covered: opening the editor removes the
+  // line's own glyphs from the page's render, and nothing is drawn over it.
+  await page.waitForFunction(
+    (previous) => {
+      const img = document.querySelector(".page__image");
+      return (
+        img instanceof HTMLImageElement && img.complete && img.getAttribute("src") !== previous
+      );
+    },
+    imageBefore,
+    { timeout: 45_000 },
+  );
+
+  // The editor draws the line at its own type size, in its own font, so typing
+  // does not change how the text looks. The fixture's line is 12 pt.
+  const scale = await page
+    .locator(".page__canvas")
+    .first()
+    .evaluate((canvas) => canvas.getBoundingClientRect().width / 612);
+  const look = await editor.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      fontSize: parseFloat(style.fontSize),
+      fontFamily: style.fontFamily,
+      color: style.color,
+    };
+  });
+  if (Math.abs(look.fontSize - 12 * scale) > 0.8) {
+    throw new Error(`the editor draws ${look.fontSize}px, the line is ${12 * scale}px`);
+  }
+  if (!/helvetica/i.test(look.fontFamily)) {
+    throw new Error(`the editor falls back to ${look.fontFamily} instead of the line's font`);
+  }
+
+  // No chrome of any kind: the element is a window onto the line's own text, so
+  // it must paint no background, border, shadow, padding or outline. A box
+  // here would be drawn over the text the user is editing.
+  const chrome = await editor.evaluate((element) => {
+    const wrapper = element.closest(".text-edit");
+    const style = getComputedStyle(element);
+    const box = wrapper instanceof Element ? getComputedStyle(wrapper) : null;
+    return {
+      background: style.backgroundColor,
+      border: style.borderTopWidth,
+      shadow: style.boxShadow,
+      padding: style.paddingTop,
+      outline: style.outlineStyle,
+      wrapperBackground: box?.backgroundColor,
+      wrapperBorder: box?.borderTopWidth,
+      wrapperShadow: box?.boxShadow,
+      wrapperPadding: box?.paddingTop,
+    };
+  });
+  const invisible = (value) =>
+    value === "rgba(0, 0, 0, 0)" || value === "transparent" || value === "none" || value === "0px";
+  for (const [name, value] of Object.entries(chrome)) {
+    if (!invisible(value)) {
+      throw new Error(`the editor draws chrome over the text: ${name} = ${value}`);
+    }
+  }
+  // The caret keeps the line's own ink, so it does not introduce a colour.
+  const caretColor = await editor.evaluate((element) => getComputedStyle(element).caretColor);
+  if (!/rgb\(5, 5, 5\)/.test(caretColor)) {
+    throw new Error(`the caret is ${caretColor}, not the line's ink`);
+  }
+
+  // The text sits exactly over the line's glyphs: the highlight drawn by search
+  // marks the line's own box, and the editor's box must match it.
+  const alignment = await editor.evaluate((element) => {
+    const rect = element.closest(".text-edit").getBoundingClientRect();
+    return { left: rect.left, top: rect.top, height: rect.height };
+  });
+  if (Math.abs(alignment.left - hitBox.x) > 1.5 || Math.abs(alignment.top - hitBox.y) > 1.5) {
+    throw new Error(
+      `the editor is at ${alignment.left},${alignment.top} but the line is at ` +
+        `${hitBox.x},${hitBox.y}`,
+    );
+  }
+
+  // Rewrite the line with itself (plus a space, which paints nothing): the
+  // page must look the same afterwards — same font, size, colour, position,
+  // with no box drawn around the text.
+  await editor.press("End");
+  await editor.type(" ");
+  await editor.press("Escape");
+  await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
+  await page.waitForFunction(
+    (previous) => {
+      const img = document.querySelector(".page__image");
+      return (
+        img instanceof HTMLImageElement &&
+        img.complete &&
+        img.naturalWidth > 0 &&
+        img.getAttribute("src") !== previous
+      );
+    },
+    imageBefore,
+    { timeout: 45_000 },
+  );
+  const fidelity = await comparePagePixels(page);
+  if (fidelity.mean > 8 || fidelity.farRatio > 0.02) {
+    throw new Error(
+      `the replaced line does not look like the original: mean ${fidelity.mean.toFixed(2)}, ` +
+        `${(fidelity.farRatio * 100).toFixed(1)}% of pixels differ`,
+    );
+  }
+
+  // In-place editing: type over the word, then click elsewhere on the page —
+  // the change is written without any dialog or confirm button.
+  await page.mouse.click(hitBox.x + hitBox.width * 0.25, hitBox.y + hitBox.height / 2);
+  const editorMid = page.getByRole("textbox", { name: /Edit text on page/ });
+  await editorMid.waitFor({ timeout: 30_000 });
+  await editorMid.fill("Jon Smythe was here");
+  const canvas = page.locator(".page__canvas").first();
+  const canvasBox = await canvas.boundingBox();
+  if (canvasBox === null) throw new Error("the page canvas is not on screen");
+  const viewport = page.viewportSize();
+  await page.mouse.click(
+    canvasBox.x + canvasBox.width / 2,
+    Math.min(canvasBox.y + canvasBox.height * 0.7, (viewport?.height ?? 720) - 40),
+  );
+  await page
+    .getByRole("status")
+    .filter({ hasText: /unsaved/i })
+    .waitFor({ timeout: 45_000 });
+
+  // A second edit committed with Escape: Escape saves the line, it does not
+  // discard the typing.
+  await page.mouse.click(hitBox.x + hitBox.width * 0.25, hitBox.y + hitBox.height / 2);
+  const editor2 = page.getByRole("textbox", { name: /Edit text on page/ });
+  await editor2.waitFor({ timeout: 30_000 });
+  await editor2.press("End");
+  await editor2.type(" today");
+  await editor2.press("Escape");
+  await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
+
+  // Export runs the replacement verification before reporting success.
+  const bytes = await exportAndCapture(page);
+  await mkdir(outDir, { recursive: true });
+  await writeFile(resolve(outDir, "e2e-textedit.pdf"), bytes);
+
+  // Reopen the exported file: the new line is searchable content, the old one is gone.
+  await page.goto(baseUrl);
+  await page.getByRole("heading", { name: /open a pdf/i }).waitFor({ timeout: 30_000 });
+  await page.setInputFiles("[data-e2e-open]", resolve(outDir, "e2e-textedit.pdf"));
+  await page.locator(".page__image").first().waitFor({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Jon Smythe was here today");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/1 match/).waitFor({ timeout: 30_000 });
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Jane Doe");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/no match for/i).waitFor({ timeout: 30_000 });
+  step(
+    "text replacement",
+    `edited in place, page matched to ${fidelity.mean.toFixed(2)}/255 after the rewrite, ` +
+      `verified after reopen (${bytes.byteLength} bytes)`,
+  );
+});
+
+journey("stay usable after a failed search", async (page) => {
+  await openFixture(page, "simple");
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("nothingmatcheshere");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/no match for/i).waitFor({ timeout: 30_000 });
+  await page.locator(".page__image").first().waitFor();
+  step("recovery", "still usable after an empty search");
+});
+
+journey("relayout on a phone-sized viewport", async (page) => {
+  await openFixture(page, "multipage");
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.waitForTimeout(400);
+  const stage = await page.locator(".stage").boundingBox();
+  if (stage === null || stage.width > 390) throw new Error("the stage did not fit the viewport");
+  const toolbar = await page.locator(".toolbar").first().boundingBox();
+  if (toolbar === null) throw new Error("the toolbar is not reachable");
+  step("responsive", "phone viewport, toolbar reachable");
+});
+
+/* ------------------------------------------------------------------ */
+/* Run every declared journey                                           */
+/* ------------------------------------------------------------------ */
+
+const browser = await (
+  browserName === "chromium" ? chromium : browserName === "webkit" ? webkit : firefox
+).launch({ headless: true });
+
+console.log(`--- end-to-end journeys (${browserName}) ---`);
+const started = Date.now();
+
+// Each journey gets its own context: its own IndexedDB (the library journeys
+// write to it), its own page, and its own in-page download capture. Journeys
+// share nothing but the process, so several run at once.
+const workers = Math.max(1, Number(process.env.E2E_WORKERS ?? 3));
+let cursor = 0;
+const worker = async () => {
+  const run = async () => {
+    const item = journeys[cursor];
+    if (item === undefined) return;
+    cursor += 1;
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await installDownloadCapture(page);
+    // A journey's own `step(...)` lines are its detail; the runner reports the
+    // journey only when it did not print one, so the output stays one line per
+    // journey even with several running at once.
+    const printed = { lines: 0 };
+    const write = process.stdout.write.bind(process.stdout);
+    const capture = (chunk, ...rest) => {
+      printed.lines += String(chunk).split("\n").length - 1;
+      return write(chunk, ...rest);
+    };
+    try {
+      process.stdout.write = capture;
+      const startedAt = Date.now();
+      await item.fn(page);
+      passed += 1;
+      if (printed.lines === 0) {
+        write(`  ok   ${item.name} — ${((Date.now() - startedAt) / 1000).toFixed(1)}s\n`);
+      }
+    } catch (error) {
+      fail(item.name, error);
+    } finally {
+      process.stdout.write = write;
+      await context.close();
+    }
+    await run();
+  };
+  await run();
+};
+
+await Promise.all(Array.from({ length: Math.min(workers, journeys.length) }, worker));
+await browser.close();
+
+const elapsed = Math.round((Date.now() - started) / 1000);
+console.log(
+  `\n${passed}/${journeys.length} journeys passed in ${elapsed}s` +
+    (failed > 0
+      ? `\n${failures.map((failure) => `  ${failure.name}: ${failure.error?.message ?? failure.error}`).join("\n")}`
+      : ""),
+);
+process.exit(failed > 0 ? 1 : 0);

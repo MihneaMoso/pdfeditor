@@ -1,0 +1,150 @@
+/**
+ * Design tokens.
+ *
+ * One source of truth for colour, spacing, typography and elevation.
+ *
+ * Palette (DESIGN.md): warm off-white backgrounds, near-black ink, brand gold
+ * `#FFC629` for highlights, selection and primary actions, brand red `#D23000`
+ * for emphasis and destructive actions. Gold always carries near-black ink so
+ * text readability is never sacrificed for brand consistency.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg-app: #f7f3ea;
+  --bg-panel: #fffdf8;
+  --bg-panel-muted: #f2ecdf;
+  --bg-stage: #eae4d6;
+  --bg-raised: #fffdf8;
+  --bg-hover: #f1ebde;
+  --bg-active: #f8ecc8;
+  --bg-selected: #fdf0bd;
+
+  /* Ink */
+  --text-strong: #1b1712;
+  --text-body: #342f26;
+  --text-muted: #6e6659;
+  --text-faint: #978d7c;
+  --text-inverse: #fffdf8;
+
+  /* Lines */
+  --border-subtle: #e8e1d2;
+  --border-default: #d8cfbe;
+  --border-strong: #b5a992;
+  --focus-ring: #d23000;
+
+  /* Brand + state */
+  --accent: #ffc629;
+  --accent-hover: #f0b400;
+  --accent-soft: #fff1c2;
+  /* Ink that sits on gold: near-black, never white. */
+  --accent-ink: #1b1712;
+  --danger: #d23000;
+  --danger-soft: #fbe5df;
+  --warning: #8a6100;
+  --warning-soft: #fdf0cc;
+  --success: #2c6a4b;
+  --success-soft: #e4f1e8;
+
+  /* Editor colours offered to the user */
+  --swatch-1: #ffc629;
+  --swatch-2: #d23000;
+  --swatch-3: #ff6b3d;
+  --swatch-4: #8e4ec6;
+  --swatch-5: #2f6df6;
+  --swatch-6: #12a594;
+  --swatch-7: #2c6a4b;
+  --swatch-8: #1b1712;
+
+  /* Geometry */
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-pill: 999px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* Type */
+  --font-ui: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", monospace;
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 28px;
+
+  /* Elevation: warm shadows, restrained */
+  --shadow-sm: 0 1px 2px rgb(46 38 24 / 6%), 0 1px 3px rgb(46 38 24 / 8%);
+  --shadow-md: 0 3px 10px rgb(46 38 24 / 10%), 0 1px 3px rgb(46 38 24 / 6%);
+  --shadow-lg: 0 16px 44px rgb(46 38 24 / 16%), 0 4px 10px rgb(46 38 24 / 8%);
+
+  /* Layout */
+  --topbar-height: 52px;
+  --toolbar-height: 44px;
+  --panel-width: 248px;
+  --panel-width-mobile: 84%;
+  --z-stage: 1;
+  --z-overlay: 20;
+  --z-panel: 30;
+  --z-dialog: 50;
+  --z-toast: 60;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-app: #17140e;
+  --bg-panel: #201c15;
+  --bg-panel-muted: #2a251c;
+  --bg-stage: #120f0a;
+  --bg-raised: #26211a;
+  --bg-hover: #302a20;
+  --bg-active: #3d3116;
+  --bg-selected: #46370f;
+
+  --text-strong: #f5f1e8;
+  --text-body: #e2dbcd;
+  --text-muted: #a2988a;
+  --text-faint: #736a5c;
+  --text-inverse: #17140e;
+
+  --border-subtle: #2e2820;
+  --border-default: #3c352a;
+  --border-strong: #56503f;
+  --focus-ring: #ff6b3d;
+
+  --accent: #ffc629;
+  --accent-hover: #ffd45c;
+  --accent-soft: #463a10;
+  --accent-ink: #1b1712;
+  --danger: #ff6b3d;
+  --danger-soft: #3f1a0d;
+  --warning: #e0a63c;
+  --warning-soft: #3a2f16;
+  --success: #4cc38a;
+  --success-soft: #14301f;
+
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-md: 0 4px 10px rgb(0 0 0 / 45%);
+  --shadow-lg: 0 16px 44px rgb(0 0 0 / 55%);
+}
+
+/* Annotation colours are shared by both themes. */
+:root,
+[data-theme="dark"] {
+  --tool-free-text: #1b1712;
+  --tool-highlight: #ffc629;
+  --tool-underline: #d23000;
+  --tool-strikeout: #d23000;
+  --tool-shape: #d23000;
+  --tool-redact: #d23000;
+}
