@@ -7,38 +7,26 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { pickImageFile } from "../lib/download.ts";
 import { useKeyboardShortcuts, useMediaQuery } from "../lib/hooks.ts";
 import { useStore } from "../lib/store.ts";
-import { PdfStage } from "../features/viewer/pdf-stage.tsx";
 import type { DocumentSession } from "../features/documents/session.ts";
 import type { PanelId } from "../features/documents/workspace.ts";
 import { ICONS } from "../components/ui/icons.tsx";
-import { Navigation } from "../features/viewer/navigation.tsx";
-import { Toolbar } from "../features/annotations/toolbar.tsx";
-import { AnnotationPanel } from "../features/annotations/annotation-panel.tsx";
 import { DocumentTabs } from "../features/documents/document-tabs.tsx";
-import { openBytes, openFile } from "../features/documents/file-open.ts";
-import { filesFromDrop } from "../features/documents/file-open.ts";
 import type { Workspace } from "../features/documents/workspace.ts";
-import { ThumbnailStrip } from "../features/viewer/thumbnails.tsx";
-import { PageOrganizer } from "../features/page-organizer/page-organizer.tsx";
-import { FormsPanel } from "../features/forms/forms-panel.tsx";
-import { SearchPanel } from "../features/search/search-panel.tsx";
-import { RedactionPanel } from "../features/redaction/redaction-panel.tsx";
-import { DocumentInfoDialog } from "../features/documents/document-info-dialog.tsx";
-import { ShortcutsDialog } from "../features/settings/shortcuts-dialog.tsx";
 import { scaleToPercent } from "../features/viewer/zoom.ts";
 import { Button, IconButton } from "../components/ui/controls.tsx";
-import { Dialog } from "../components/ui/dialog.tsx";
 import { PdfError } from "../pdf/engine/errors.ts";
-import { SAMPLE_NAME, sampleDocumentBytes } from "../features/documents/sample.ts";
+import { PdfStage } from "../features/viewer/pdf-stage.tsx";
+import { Toolbar } from "../features/annotations/toolbar.tsx";
+import { Navigation } from "../features/viewer/navigation.tsx";
 import {
-  deleteFromLibrary,
-  listLibrary,
-  readFromLibrary,
-  savedAgo,
-  type LibraryEntryInfo,
-} from "../features/documents/library.ts";
-import { canOpenWithHandle, pickPdfWithHandle } from "../features/documents/disk-file.ts";
-import type { DiskHandle } from "../features/documents/disk-file.ts";
+  DocumentOverlays,
+  PanelBody,
+  SaveDestinations,
+  UndoRedo,
+  useLibraryWhenIdle,
+  useDocumentOpening,
+} from "./parts.tsx";
+import { MobileShell } from "./mobile-shell.tsx";
 
 export interface ShellProps {
   workspace: Workspace;
@@ -46,8 +34,17 @@ export interface ShellProps {
 
 export function Shell({ workspace }: ShellProps) {
   const state = useStore(workspace.store, (value) => value);
-  const touchLayout = useMediaQuery("(hover: none), (max-width: 820px)");
-  const [dropActive, setDropActive] = useState(false);
+  // A phone gets its own layout: the desktop workspace is a fixed arrangement of
+  // side panel + stage + tool column, which a thumb cannot reach across. The
+  // mobile layout is a separate shell over the same session and mechanics.
+  //
+  // The width decides it. Touch alone does not: a laptop with a touchscreen,
+  // used with a mouse and a keyboard on a large screen, is a desktop, and it
+  // keeps the desktop layout; a touch device only gets the phone layout when its
+  // screen is phone- or tablet-sized.
+  const mobileLayout = useMediaQuery(
+    "(max-width: 900px), (pointer: coarse) and (max-width: 1200px)",
+  );
   const [infoOpen, setInfoOpen] = useState(false);
 
   const activeSession = useStore(workspace.store, (value) =>
@@ -77,134 +74,16 @@ export function Shell({ workspace }: ShellProps) {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [workspace]);
 
-  const openDocuments = useCallback(
-    async (items: { file: File; diskHandle?: DiskHandle | null }[]) => {
-      for (const item of items) {
-        workspace.store.set({ opening: { fileName: item.file.name } });
-        try {
-          const { session: opened } = await openFile(item.file, {
-            diskHandle: item.diskHandle ?? null,
-          });
-          workspace.add(opened);
-          await opened.open();
-        } catch (error) {
-          workspace.setError({ message: (error as Error).message, code: null });
-        } finally {
-          workspace.store.set({ opening: null });
-        }
-      }
-    },
-    [workspace],
-  );
-
-  // One real file input drives both the Open button and automated tests.
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const openFiles = useCallback(
-    async (files: File[] | FileList | null) => {
-      if (files === null) return;
-      const list = files instanceof FileList ? [...files] : files;
-      if (list.length === 0) return;
-      await openDocuments(list.map((file) => ({ file })));
-    },
-    [openDocuments],
-  );
-
-  /**
-   * Open a document for editing. Where the browser supports it, the file is
-   * picked through the File System Access API so the app can offer to save
-   * back over the original later; elsewhere the plain file input is used.
-   */
-  const pickDocuments = useCallback(async () => {
-    if (canOpenWithHandle()) {
-      const picked = await pickPdfWithHandle();
-      if (picked === null) {
-        // Cancelled, or the picker is unusable: fall back to the file input.
-        fileInputRef.current?.click();
-        return;
-      }
-      await openDocuments([{ file: picked.file, diskHandle: picked.handle }]);
-      return;
-    }
-    fileInputRef.current?.click();
-  }, [openDocuments]);
-
-  // ---- the in-app library ------------------------------------------------
-  const [libraryDocs, setLibraryDocs] = useState<LibraryEntryInfo[]>([]);
-
-  const refreshLibrary = useCallback(async () => {
-    try {
-      setLibraryDocs(await listLibrary());
-    } catch {
-      setLibraryDocs([]);
-    }
-  }, []);
-
-  // The library changes whenever a document is saved or deleted; refresh it
-  // when the open screen is showing, which is exactly when it is visible.
-  useEffect(() => {
-    if (documentState !== null) return;
-    void refreshLibrary();
-  }, [documentState, refreshLibrary]);
-
-  const openFromLibrary = useCallback(
-    async (id: string) => {
-      const entry = await readFromLibrary(id);
-      if (entry === null) {
-        await refreshLibrary();
-        return;
-      }
-      workspace.store.set({ opening: { fileName: entry.fileName } });
-      try {
-        const { session: opened } = await openBytes(entry.bytes, entry.fileName, { libraryId: id });
-        workspace.add(opened);
-        await opened.open();
-      } catch (error) {
-        workspace.setError({ message: (error as Error).message, code: null });
-      } finally {
-        workspace.store.set({ opening: null });
-      }
-    },
-    [refreshLibrary, workspace],
-  );
-
-  const removeFromLibrary = useCallback(
-    async (id: string) => {
-      await deleteFromLibrary(id);
-      await refreshLibrary();
-    },
-    [refreshLibrary],
-  );
-
-  // Drop target on the whole window.
-  useEffect(() => {
-    const onDragOver = (event: DragEvent): void => {
-      if (event.dataTransfer === null) return;
-      const hasPdf = [...(event.dataTransfer.types ?? [])].includes("Files");
-      if (!hasPdf) return;
-      event.preventDefault();
-      setDropActive(true);
-    };
-    const onDragLeave = (): void => setDropActive(false);
-    const onDrop = (event: DragEvent): void => {
-      event.preventDefault();
-      setDropActive(false);
-      const files = filesFromDrop(event);
-      if (files.length === 0) {
-        workspace.setNotice({ text: "Drop a PDF file to open it.", tone: "info" });
-        return;
-      }
-      void openDocuments(files.map((file) => ({ file })));
-    };
-    window.addEventListener("dragover", onDragOver);
-    window.addEventListener("dragleave", onDragLeave);
-    window.addEventListener("drop", onDrop);
-    return () => {
-      window.removeEventListener("dragover", onDragOver);
-      window.removeEventListener("dragleave", onDragLeave);
-      window.removeEventListener("drop", onDrop);
-    };
-  }, [openDocuments, workspace]);
+  // Opening, the in-app library and drag-and-drop: one hook, so the mobile
+  // layout reuses exactly the same mechanics.
+  const opening = useDocumentOpening(workspace);
+  const libraryDocs = useLibraryWhenIdle(opening, documentState === null);
+  const openFromLibrary = opening.openFromLibrary;
+  const removeFromLibrary = opening.removeFromLibrary;
+  const openSample = opening.openSample;
+  const pickDocuments = opening.pick;
+  const dropActive = opening.dropActive;
+  const savedAgo = opening.savedAgo;
 
   // Shortcuts.
   useKeyboardShortcuts(
@@ -380,17 +259,28 @@ export function Shell({ workspace }: ShellProps) {
     }
   }, [activeSession, placeImage]);
 
+  if (mobileLayout) {
+    return (
+      <MobileShell
+        workspace={workspace}
+        opening={opening}
+        libraryDocs={libraryDocs}
+        openFromLibrary={openFromLibrary}
+        removeFromLibrary={removeFromLibrary}
+        openSample={openSample}
+      />
+    );
+  }
+
   return (
-    <div className={`app${touchLayout ? " app--touch" : ""}`}>
+    <div className="app">
       <header className="topbar">
         <div className="topbar__left">
           <span className="brand">PDF&nbsp;Editor</span>
           <DocumentTabs workspace={workspace} />
         </div>
         <div className="topbar__right">
-          {activeSession !== null ? (
-            <DocumentStatus session={activeSession} touchLayout={touchLayout} />
-          ) : null}
+          {activeSession !== null ? <DocumentStatus session={activeSession} /> : null}
           <button
             type="button"
             className="btn btn--ghost"
@@ -400,18 +290,7 @@ export function Shell({ workspace }: ShellProps) {
           >
             <ICONS.open size={16} />
           </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/pdf,.pdf"
-            className="visually-hidden"
-            aria-label="Open a PDF document"
-            data-e2e-open
-            onChange={(event) => {
-              void openFiles(event.target.files);
-              event.target.value = "";
-            }}
-          />
+          {opening.fileInput}
           <IconButton
             icon="keyboard"
             label="Keyboard shortcuts"
@@ -451,21 +330,7 @@ export function Shell({ workspace }: ShellProps) {
               <Button variant="primary" icon="open" onClick={() => pickDocuments()}>
                 Open PDF
               </Button>
-              <Button
-                icon="info"
-                onClick={async () => {
-                  // A first-run document, generated locally so the workspace is
-                  // never empty and the user can try the tools straight away.
-                  workspace.store.set({ opening: { fileName: "welcome.pdf" } });
-                  try {
-                    const { session: opened } = await openBytes(sampleDocumentBytes(), SAMPLE_NAME);
-                    workspace.add(opened);
-                    await opened.open();
-                  } finally {
-                    workspace.store.set({ opening: null });
-                  }
-                }}
-              >
+              <Button icon="info" onClick={() => void openSample()}>
                 Try a sample document
               </Button>
             </div>
@@ -505,73 +370,20 @@ export function Shell({ workspace }: ShellProps) {
             ) : null}
           </div>
         ) : activeSession !== null ? (
-          <DocumentWorkspace
-            session={activeSession}
-            workspace={workspace}
-            touchLayout={touchLayout}
-          />
+          <DocumentWorkspace session={activeSession} workspace={workspace} />
         ) : null}
       </div>
 
-      {state.pendingClose !== null ? (
-        <Dialog
-          title="Close this document?"
-          onClose={() => void workspace.resolveClose(false)}
-          footer={
-            <>
-              <Button onClick={() => void workspace.resolveClose(false)}>Keep editing</Button>
-              <Button
-                variant="danger"
-                data-autofocus
-                onClick={() => void workspace.resolveClose(true)}
-              >
-                Discard changes and close
-              </Button>
-            </>
-          }
-        >
-          <p>
-            {state.pendingClose.fileName} has unsaved changes. Closing it discards them; use Save
-            (in this browser) or Download a copy first if you want to keep them.
-          </p>
-        </Dialog>
-      ) : null}
-
-      {state.error !== null ? (
-        <Dialog
-          title="The document could not be opened"
-          onClose={() => workspace.setError(null)}
-          footer={
-            <Button variant="primary" data-autofocus onClick={() => workspace.setError(null)}>
-              Close
-            </Button>
-          }
-        >
-          <p>{state.error.message}</p>
-        </Dialog>
-      ) : null}
-
-      {activeSession !== null && activeSession.store.get().password?.required === true ? (
-        <PasswordDialog workspace={workspace} session={activeSession} />
-      ) : null}
-
-      {state.showShortcuts ? (
-        <ShortcutsDialog onClose={() => workspace.toggleShortcuts(false)} />
-      ) : null}
-
-      {activeSession !== null && infoOpen ? (
-        <DocumentInfoDialog session={activeSession} onClose={() => setInfoOpen(false)} />
-      ) : null}
+      <DocumentOverlays
+        workspace={workspace}
+        session={activeSession}
+        showInfo={infoOpen}
+        onCloseInfo={() => setInfoOpen(false)}
+      />
 
       {dropActive ? (
         <div className="drop-veil" aria-hidden="true">
           <p>Drop to open</p>
-        </div>
-      ) : null}
-
-      {state.opening !== null ? (
-        <div className="busy-veil" role="status">
-          <p>Opening {state.opening.fileName}…</p>
         </div>
       ) : null}
     </div>
@@ -588,16 +400,9 @@ export function Shell({ workspace }: ShellProps) {
  * The document's own state in the top bar: dirty flag, undo/redo and save.
  * A separate component so a save progress tick does not rerender the stage.
  */
-function DocumentStatus({
-  session,
-  touchLayout,
-}: {
-  session: DocumentSession;
-  touchLayout: boolean;
-}) {
+function DocumentStatus({ session }: { session: DocumentSession }) {
   const state = useStore(session.store, (value) => value);
   const [saveMenuOpen, setSaveMenuOpen] = useState(false);
-  const diskWritable = state.diskHandle !== null;
   const lastSave = state.save.lastTargetLabel;
 
   // Dismiss the save menu on an outside click, like the other popovers.
@@ -622,20 +427,7 @@ function DocumentStatus({
       >
         {state.dirty ? "Unsaved changes" : "All changes saved"}
       </span>
-      <IconButton
-        icon="undo"
-        label="Undo"
-        size={16}
-        disabled={!state.canUndo}
-        onClick={() => void session.undo()}
-      />
-      <IconButton
-        icon="redo"
-        label="Redo"
-        size={16}
-        disabled={!state.canRedo}
-        onClick={() => void session.redo()}
-      />
+      <UndoRedo session={session} />
       <div className="save-menu" ref={menuRef}>
         <Button
           variant="primary"
@@ -659,58 +451,7 @@ function DocumentStatus({
         </button>
         {saveMenuOpen ? (
           <div className="save-menu__popover" role="menu" aria-label="Save options">
-            <button
-              type="button"
-              role="menuitem"
-              className="save-menu__item"
-              onClick={() => {
-                setSaveMenuOpen(false);
-                void session.saveToLibrary();
-              }}
-            >
-              <strong>Save in this browser</strong>
-              <span>
-                {touchLayout ? "" : "Ctrl+S. "}
-                Keeps the document on this device. The file on disk is untouched.
-              </span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="save-menu__item"
-              disabled={!diskWritable}
-              onClick={() => {
-                setSaveMenuOpen(false);
-                void session.saveToDisk();
-              }}
-            >
-              <strong>
-                {diskWritable ? `Save over ${state.fileName}` : "Save over the original file"}
-              </strong>
-              <span>
-                {diskWritable
-                  ? "Writes the edited bytes back to the file you opened."
-                  : "Unavailable: this document was not opened from a file this browser can write to."}
-              </span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="save-menu__item"
-              onClick={() => {
-                setSaveMenuOpen(false);
-                void session.save("ordinary");
-              }}
-            >
-              <strong>Download a copy</strong>
-              <span>Downloads a new PDF; nothing on disk is changed.</span>
-            </button>
-            {state.save.error !== null ? (
-              <p className="save-menu__error" role="alert">
-                {state.save.error}
-              </p>
-            ) : null}
-            {lastSave !== null ? <p className="save-menu__last">Last save: {lastSave}</p> : null}
+            <SaveDestinations session={session} onDone={() => setSaveMenuOpen(false)} />
           </div>
         ) : null}
       </div>
@@ -731,11 +472,9 @@ function PanelIcon({ icon, active }: { icon: keyof typeof ICONS; active: boolean
 function DocumentWorkspace({
   session,
   workspace,
-  touchLayout,
 }: {
   session: DocumentSession;
   workspace: Workspace;
-  touchLayout: boolean;
 }) {
   const state = useStore(session.store, (value) => value);
   const workspaceState = useStore(workspace.store, (value) => value);
@@ -800,30 +539,13 @@ function DocumentWorkspace({
           ))}
         </nav>
         <div className="panel__body">
-          {openPanel === "pages" ? (
-            <ThumbnailStrip
+          {openPanel !== null ? (
+            <PanelBody
+              section={openPanel}
               session={session}
-              onOpenPage={(index) => session.setCurrentPage(index)}
+              goToPage={(index) => session.setCurrentPage(index)}
             />
           ) : null}
-          {openPanel === "organize" ? (
-            <PageOrganizer
-              session={session}
-              onGoToPage={(index) => session.setCurrentPage(index)}
-              compact={touchLayout}
-            />
-          ) : null}
-          {openPanel === "annotations" ? (
-            <AnnotationPanel
-              session={session}
-              onGoToPage={(index) => session.setCurrentPage(index)}
-            />
-          ) : null}
-          {openPanel === "forms" ? <FormsPanel session={session} /> : null}
-          {openPanel === "search" ? (
-            <SearchPanel session={session} onGoToPage={(index) => session.setCurrentPage(index)} />
-          ) : null}
-          {openPanel === "redaction" ? <RedactionPanel session={session} /> : null}
         </div>
       </aside>
 
@@ -832,92 +554,12 @@ function DocumentWorkspace({
       </main>
 
       <footer className="contextbar">
-        <Toolbar session={session} compact={touchLayout} />
+        <Toolbar session={session} />
         <div className="contextbar__nav">
-          <Navigation session={session} compact={touchLayout} />
+          <Navigation session={session} />
           <span className="contextbar__zoom">{scaleToPercent(state.scale)} %</span>
         </div>
       </footer>
     </>
-  );
-}
-
-function PasswordDialog({
-  workspace,
-  session,
-}: {
-  workspace: Workspace;
-  session: NonNullable<ReturnType<Workspace["active"]>>;
-}) {
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const sessionState = useStore(session.store, (value) => value);
-  const incorrect = sessionState.password?.incorrect === true;
-
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
-
-  const submit = useCallback(async () => {
-    setBusy(true);
-    const ok = await session.submitPassword(password);
-    setBusy(false);
-    if (ok) {
-      workspace.setNotice({ text: `${sessionState.fileName} unlocked.`, tone: "info" });
-    } else {
-      setPassword("");
-      inputRef.current?.focus();
-    }
-  }, [password, session, workspace]);
-
-  return (
-    <Dialog
-      title={`${sessionState.fileName} is password protected`}
-      onClose={() => {
-        session.dismissPassword();
-        workspace.requestClose(session.store.get().id);
-      }}
-      footer={
-        <>
-          <Button
-            onClick={() => {
-              session.dismissPassword();
-              workspace.requestClose(session.store.get().id);
-            }}
-          >
-            Cancel
-          </Button>
-          <Button variant="primary" loading={busy} onClick={() => void submit()} data-autofocus>
-            Unlock
-          </Button>
-        </>
-      }
-    >
-      <p>The document stays on your device; the password is only used locally to decrypt it.</p>
-      {incorrect ? (
-        <p className="dialog__error" role="alert">
-          That password is incorrect. Try again.
-        </p>
-      ) : null}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        <label className="field">
-          <span className="field__label">Password</span>
-          <input
-            ref={inputRef}
-            className="input"
-            type="password"
-            value={password}
-            autoComplete="off"
-            onChange={(event) => setPassword(event.target.value)}
-          />
-        </label>
-      </form>
-    </Dialog>
   );
 }

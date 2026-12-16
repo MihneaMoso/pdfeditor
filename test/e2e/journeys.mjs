@@ -868,6 +868,92 @@ journey("relayout on a phone-sized viewport", async (page) => {
   step("responsive", "phone viewport, toolbar reachable");
 });
 
+journey("edit and save on the phone layout", async (page) => {
+  await openFixture(page, "simple");
+  await page.setViewportSize({ width: 390, height: 780 });
+  // The phone layout: a mobile shell, not the desktop one.
+  await page.waitForFunction(() => document.querySelector(".mobile") !== null, undefined, {
+    timeout: 30_000,
+  });
+  const shape = await page.evaluate(() => ({
+    tools: document.querySelectorAll(".mobile__tools .icon-btn").length,
+    tabs: document.querySelectorAll(".mobile__tab").length,
+    pageWidth: document.querySelector(".page")?.getBoundingClientRect().width ?? 0,
+    fits: document.documentElement.scrollWidth <= 390,
+    smallTargets: Array.from(
+      document.querySelectorAll(".mobile__bar .icon-btn, .mobile__tab, .mobile__tools .icon-btn"),
+    ).filter((element) => element.getBoundingClientRect().height < 44).length,
+  }));
+  if (shape.tools !== 14) throw new Error(`${shape.tools} tools on the phone strip, expected 14`);
+  if (shape.tabs !== 6) throw new Error(`${shape.tabs} sections on the phone, expected 6`);
+  if (!shape.fits || shape.pageWidth > 390) throw new Error("the phone layout overflows sideways");
+  if (shape.smallTargets > 0) throw new Error(`${shape.smallTargets} touch targets below 44 px`);
+  step("phone layout", "fitted page, 14 tools, 6 sections, 44 px targets");
+
+  // Search floats over the page instead of covering it: the point of searching
+  // is to see what was found, and where.
+  await page.locator(".mobile__tab", { hasText: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Jane Doe");
+  await page.getByRole("button", { name: "Find" }).click();
+  const float = page.locator(".mobile__sheet--float");
+  await float.waitFor({ timeout: 30_000 });
+  if ((await float.boundingBox()) === null) throw new Error("the search sheet is not on screen");
+  const sheetTop = (await float.boundingBox()).y;
+  const pageBox = await page.locator(".page__canvas").first().boundingBox();
+  if (pageBox === null || sheetTop <= pageBox.y) {
+    throw new Error("the search sheet covers the page instead of floating over the controls");
+  }
+
+  const hit = page.locator(".overlay-hit").first();
+  await hit.waitFor({ timeout: 30_000 });
+  await hit.scrollIntoViewIfNeeded();
+  const hitBox = await hit.boundingBox();
+  if (hitBox === null) throw new Error("the search highlight is not on screen");
+  // A finger, not a mouse: the phone layout drives touch input.
+  await page.touchscreen.tap(hitBox.x + hitBox.width * 0.25, hitBox.y + hitBox.height / 2);
+  const editor = page.getByRole("textbox", { name: /Edit text on page/ });
+  await editor.waitFor({ timeout: 30_000 });
+  const look = await editor.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { size: parseFloat(style.fontSize), family: style.fontFamily };
+  });
+  if (!/helvetica/i.test(look.family)) throw new Error(`the phone editor uses ${look.family}`);
+  if (look.size < 8) throw new Error(`the phone editor draws ${look.size}px text`);
+  await editor.fill("Edited with a finger");
+  await editor.press("Escape");
+  await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
+
+  // Saving from the phone: the primary button saves in the browser, and the
+  // destinations are the same three, named the same way.
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page
+    .getByRole("status")
+    .filter({ hasText: /all changes saved/i })
+    .waitFor({ timeout: 90_000 });
+  await page.getByRole("button", { name: "Save options" }).click();
+  const destinations = page.getByRole("dialog", { name: "Save options" });
+  await destinations.waitFor({ timeout: 30_000 });
+  await destinations.getByRole("menuitem", { name: /Save in this browser/ }).waitFor();
+  await destinations.getByRole("menuitem", { name: /Download a copy/ }).waitFor();
+  const disk = destinations.getByRole("menuitem", { name: /Save over/ });
+  if (await disk.isEnabled()) throw new Error("save-over-disk offered without a writable handle");
+  await page.keyboard.press("Escape");
+
+  // Reopen it from the library on the phone: the edit is in the document.
+  await page.goto(baseUrl);
+  await page.getByRole("heading", { name: /open a pdf/i }).waitFor({ timeout: 30_000 });
+  await page.locator(".mobile__recent li > button").first().click();
+  await page.locator(".page__image").first().waitFor({ timeout: 60_000 });
+  await page.locator(".mobile__tab", { hasText: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Edited with a finger");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/1 match/i).waitFor({ timeout: 30_000 });
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Jane Doe");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/no match for/i).waitFor({ timeout: 30_000 });
+  step("phone journey", "tapped a line, edited in place, saved, reopened the saved copy");
+});
+
 /* ------------------------------------------------------------------ */
 /* Run every declared journey                                           */
 /* ------------------------------------------------------------------ */
@@ -889,7 +975,10 @@ const worker = async () => {
     const item = journeys[cursor];
     if (item === undefined) return;
     cursor += 1;
-    const context = await browser.newContext();
+    // Touch is on: a journey that exercises the phone layout taps, and a tap is
+    // not a mouse click (they dispatch different events, which is what a real
+    // finger produces).
+    const context = await browser.newContext({ hasTouch: true });
     const page = await context.newPage();
     await installDownloadCapture(page);
     // A journey's own `step(...)` lines are its detail; the runner reports the

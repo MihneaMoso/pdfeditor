@@ -11,6 +11,12 @@ verified before success is reported.
 
 Implemented and test-covered:
 
+- **Two layouts, one editor:** the desktop workspace (panel, stage, tool
+  column) and a phone shell (fitted document, a single tool strip, six bottom
+  tabs, panels as sheets) chosen by viewport width. They share the session, the
+  engine writes, the in-place text editor, the panels and the three named save
+  destinations, so a phone can do everything the desktop can — and cannot do
+  anything else to the document.
 - **Opening and workspace:** native file picker, drag-and-drop target, multiple
   documents with tabs, unsaved-change confirmation on tab close, `beforeunload`
   warning while dirty, typed errors for corrupt/truncated/password documents,
@@ -177,7 +183,7 @@ deployed `dist/` needs only a static HTTPS host; no Bun/Node runtime.
 | Unit tests (2 files)            | `vp test run`             | 29 passed                                                              |
 | PDF integration tests (5 files) | `vp test run`             | 57 passed                                                              |
 | All Vitest tests                | `vp test run`             | **86 passed (7 files), ~410 ms**                                       |
-| Browser journeys                | `vp run e2e`              | **21/21 passed in ~14 s** (headless Firefox, production build preview) |
+| Browser journeys                | `vp run e2e`              | **22/22 passed in ~17 s** (headless Firefox, production build preview) |
 | Independent redaction check     | `vp run verify-redaction` | **6/6 poppler checks passed**                                          |
 | Proof-of-concept smoke          | `vp run poc`              | **19/19 steps passed**                                                 |
 | Production build                | `vp build`                | succeeded; `dist/` 12 MiB; chunk-size warning for engine chunks        |

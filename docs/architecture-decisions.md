@@ -304,7 +304,44 @@ and made the hidden ones undiscoverable.
 content area scrolls independently, so no section can push another out of
 reach. Section state lives in `workspace` (one `openPanel` at a time).
 
-## ADR-012 — Metadata sanitization is narrowly scoped and verified
+## ADR-012 — A phone gets its own shell, not a squeezed desktop one
+
+**Decision.** There are two shells over one workspace: the desktop workspace
+(side panel, stage, tool column) and a phone shell (`src/app/mobile-shell.tsx`,
+`src/styles/mobile.css`) chosen by viewport width — `(max-width: 900px)`, or a
+coarse pointer on a screen up to 1200 px. They share everything that matters:
+the same session and engine writes, the same in-place text editor, the same
+panels (`PanelBody`), the same three named save destinations (`SaveDestinations`),
+the same document-opening hook (picker, drag-and-drop, the in-app library) and
+the same overlays (`DocumentOverlays`). Only the arrangement differs: the document
+fills the screen, the tools are one thumb strip, the sections are six bottom
+tabs, and a section opens as a modal sheet (`<dialog>` with `showModal()`, so the
+page behind is inert, Escape closes it and focus is restored) — except search,
+which floats over the controls without dimming the page, because the point of
+searching is to see the result.
+
+**Why.** The desktop layout is a fixed arrangement of a side panel, a stage and a
+tool column: at 390 px a thumb cannot reach across it, the panel covers the page,
+and the targets are far too small. Reflowing the same arrangement would keep
+those problems; a separate layout can be built for a thumb instead (44 px
+targets, safe-area insets, `100dvh`, `touch-action` chosen per active tool, no
+hover-only affordances).
+
+**Consequences.**
+
+- The phone shell opens a document on the page, not on a panel: the workspace's
+  "open the Pages panel by default" suits the desktop sidebar and would cover a
+  phone's document with a sheet the moment it opened.
+- On the phone the page is fitted to the width on open (`fit-width`), and the
+  zoom buttons still switch to a custom scale.
+- Nothing about the document changes because of the layout: the same writes, the
+  same verifications, the same destinations. The phone journey in the browser
+  suite edits a line in place, saves in the browser, reopens the saved copy and
+  finds the edit.
+- Touch alone never selects the phone layout: a touchscreen laptop used with a
+  mouse keeps the desktop one.
+
+## ADR-013 — Metadata sanitization is narrowly scoped and verified
 
 **Decision.** The separate "Remove metadata and export" action clears the PDF
 Info-dictionary standard fields (`Title`, `Author`, `Subject`, `Keywords`,

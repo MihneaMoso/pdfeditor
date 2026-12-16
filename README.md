@@ -24,7 +24,7 @@ The global `vp` CLI can be used instead of `./node_modules/.bin/vp` once Vite+ i
 ./node_modules/.bin/vp run verify:fast          # everything except the browser journeys
 ./node_modules/.bin/vp check                    # format, lint and strict type check
 ./node_modules/.bin/vp test run                 # 86 unit + PDF integration tests
-./node_modules/.bin/vp run e2e                  # build, preview, 21 Playwright journeys
+./node_modules/.bin/vp run e2e                  # build, preview, 22 Playwright journeys
 ./node_modules/.bin/vp run verify-redaction     # independent poppler checks (needs pdftotext)
 ./node_modules/.bin/vp run poc                  # engine proof-of-concept smoke test
 ./node_modules/.bin/vp run benchmark            # repeatable engine benchmarks
@@ -51,6 +51,7 @@ The end-to-end runner (`vp run e2e`) builds the production bundle, starts `vp pr
 - **Undo/redo**: derived from the engine's own operation IDs. Applying redaction clears earlier history and cannot be undone.
 - **Save**: the primary Save button (and Ctrl+S) saves the document into the app's own library in this browser — the recent-documents list on the open screen reopens it later. The save menu names each destination: **Save in this browser** (the default), **Save over `<file>`** (only when the file was opened through the browser's writable file handle; never available otherwise, and the menu says why) and **Download a copy** (a `*-edited.pdf` / `*-redacted.pdf` blob download). The last save destination is shown in the menu, and every write is reopened and verified before the app reports success.
 - **Shortcuts**: the keyboard icon in the top bar opens the shortcut reference.
+- **Phone layout**: on a phone- or tablet-sized screen the app switches to a layout built for a thumb — the document fills the screen, the tools sit in one strip above six bottom tabs, and every section opens as a sheet over the page. It is a different arrangement of the same editor, not a different editor: the same writes, the same in-place text editing and the same three named save destinations.
 
 ## Privacy and security model
 

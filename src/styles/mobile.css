@@ -1,0 +1,582 @@
+/*
+ * The phone layout.
+ *
+ * Only the mobile shell imports this file, so nothing here can reach the
+ * desktop workspace. Everything is sized for a thumb: 44 px targets, the
+ * bottom half of the screen for the controls, the document above it, and the
+ * safe-area insets of a notched phone respected.
+ *
+ * The stage keeps the document's own pixels: on a phone the page is drawn at
+ * the device's pixel ratio but fitted to the width, so text stays legible and
+ * the in-place editor keeps its exact type size.
+ */
+
+.mobile {
+  display: grid;
+  /* One column that cannot be widened by its content: the document must never
+     push the phone layout sideways. */
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100dvh;
+  /* A notched phone: never put a control under the home indicator. */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  background: var(--bg-app, #f7f4ee);
+  overflow: hidden;
+}
+
+/* ------------------------------------------------------------------ */
+/* Top bar                                                            */
+/* ------------------------------------------------------------------ */
+
+.mobile__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 56px;
+  padding: 0 var(--space-2);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mobile__title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.mobile__brand {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.mobile__file {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 42vw;
+}
+
+.mobile__status {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.mobile__status.is-dirty {
+  color: var(--accent, #b45309);
+  font-weight: 600;
+}
+
+.mobile__file--idle {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.mobile__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+/* Touch targets: 44 px minimum, and no hover-only affordance. */
+.mobile .icon-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.mobile .icon-btn:hover {
+  background: transparent;
+}
+
+.mobile .icon-btn:active {
+  background: var(--bg-hover);
+}
+
+.mobile__save {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+
+.mobile__save .btn {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  min-height: 40px;
+}
+
+.mobile__save-more {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  border: 1px solid var(--border-subtle);
+  border-left: 0;
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mobile__save-more:active {
+  background: var(--bg-hover);
+}
+
+/* ------------------------------------------------------------------ */
+/* Notices                                                            */
+/* ------------------------------------------------------------------ */
+
+.mobile__notices {
+  display: grid;
+  gap: 4px;
+  padding: var(--space-2);
+}
+
+.mobile__notice {
+  margin: 0;
+  padding: 8px 12px;
+  font-size: var(--text-sm);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+}
+
+.mobile__notice--danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.mobile__notice--warning {
+  color: var(--warning, #b45309);
+}
+
+/* ------------------------------------------------------------------ */
+/* Open screen                                                        */
+/* ------------------------------------------------------------------ */
+
+.mobile__open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mobile__open h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.2;
+}
+
+.mobile__open p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.mobile__open-actions {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mobile__open-actions .btn {
+  min-height: 48px;
+  justify-content: center;
+}
+
+.mobile__recent h2 {
+  font-size: var(--text-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.mobile__recent ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mobile__recent li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mobile__recent li > button {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-height: 48px;
+  padding: 8px 12px;
+  text-align: left;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--text-strong);
+  font-size: var(--text-sm);
+  touch-action: manipulation;
+}
+
+.mobile__recent li > button:active {
+  background: var(--bg-hover);
+}
+
+.mobile__recent-time {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------------ */
+/* Document: stage + controls                                          */
+/* ------------------------------------------------------------------ */
+
+.mobile__document {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  height: 100%;
+  min-height: 0;
+}
+
+.mobile__stage {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* The stage scrolls the document with one finger whenever the active tool does
+   not need the gesture itself; a drawing tool takes the pointer instead. */
+.mobile__stage .stage {
+  width: 100%;
+  /* The page is fitted to the width, so there is nothing to scroll sideways:
+     a stray horizontal scroll would eat horizontal gestures meant for tools. */
+  overflow-x: hidden;
+  touch-action: pan-y pinch-zoom;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mobile__stage .stage[data-tool="pan"] {
+  touch-action: pan-x pan-y pinch-zoom;
+}
+
+.mobile__stage .stage[data-tool="freetext"],
+.mobile__stage .stage[data-tool="square"],
+.mobile__stage .stage[data-tool="circle"],
+.mobile__stage .stage[data-tool="line"],
+.mobile__stage .stage[data-tool="ink"],
+.mobile__stage .stage[data-tool="highlight"],
+.mobile__stage .stage[data-tool="underline"],
+.mobile__stage .stage[data-tool="strikeout"],
+.mobile__stage .stage[data-tool="redact"],
+.mobile__stage .stage[data-tool="stamp"],
+.mobile__stage .stage[data-tool="signature"] {
+  /* The tool draws with the gesture, so the browser must not scroll it away. */
+  touch-action: none;
+}
+
+.mobile__stage .pages {
+  padding: var(--space-2);
+}
+
+.mobile__stage .page {
+  margin-bottom: var(--space-3);
+}
+
+.mobile__stage .page__image {
+  /* Let the browser scale the page smoothly while a pinch is in flight. */
+  image-rendering: auto;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tools                                                              */
+/* ------------------------------------------------------------------ */
+
+.mobile__tools {
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  padding: 6px var(--space-2);
+}
+
+/* The desktop toolbar is a column; on a phone it is one thumb strip. */
+.mobile__tools .toolbar {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+  border: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mobile__tools .toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.mobile__tools .toolbar__tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mobile__tools .toolbar__group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.mobile__tools .toolbar__group:last-child {
+  border-right: 0;
+}
+
+.mobile__tools .toolbar .icon-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.mobile__tools .toolbar__hint,
+.mobile__tools .toolbar__style {
+  /* The hint and the per-tool styling panel live in the tool sheets on a
+     phone; they would push the tools off screen here. */
+  display: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Sections: tabs, page bar, sheets                                   */
+/* ------------------------------------------------------------------ */
+
+.mobile__sectionbar {
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.mobile__tabs {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+}
+
+.mobile__tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 52px;
+  padding: 6px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.mobile__tab:active {
+  background: var(--bg-hover);
+}
+
+.mobile__tab.is-active {
+  color: var(--accent, #b45309);
+  box-shadow: inset 0 -2px 0 currentcolor;
+}
+
+.mobile__pagebar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px var(--space-2) 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mobile__pagecount {
+  min-width: 56px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-sm);
+  color: var(--text-strong);
+}
+
+.mobile__zoom {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.mobile__zoomvalue {
+  min-width: 48px;
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Search floats instead of covering: the page stays visible and touchable. */
+.mobile__sheet--float {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 30;
+  max-height: 52dvh;
+}
+
+/* A modal sheet, so the page behind is inert and Escape closes it. */
+.mobile__sheet {
+  position: fixed;
+  inset: auto 0 0 0;
+  width: 100%;
+  max-width: none;
+  max-height: 72dvh;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-bottom: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--bg-panel);
+  color: var(--text-strong);
+  /* The sheet scrolls itself, never the page behind it. */
+  overscroll-behavior: contain;
+  box-shadow: var(--shadow-lg);
+}
+
+.mobile__sheet::backdrop {
+  background: rgb(0 0 0 / 0.4);
+}
+
+.mobile__sheet-grabber {
+  width: 44px;
+  height: 4px;
+  margin: 8px auto 0;
+  border-radius: 999px;
+  background: var(--border-subtle);
+}
+
+.mobile__sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mobile__sheet-head h2 {
+  margin: 0;
+  font-size: var(--text-base);
+}
+
+.mobile__sheet-body {
+  padding: var(--space-3) var(--space-2) calc(var(--space-4) + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Destinations inside the save sheet: full-width rows with a 48 px target. */
+.mobile__destinations .save-menu__item {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px;
+  text-align: left;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--text-strong);
+}
+
+.mobile__destinations .save-menu__item + .save-menu__item {
+  margin-top: var(--space-2);
+}
+
+.mobile__destinations .save-menu__item:active {
+  background: var(--bg-hover);
+}
+
+.mobile__destinations .save-menu__item[disabled] {
+  opacity: 0.55;
+}
+
+.mobile__destinations .save-menu__item strong {
+  font-size: var(--text-sm);
+}
+
+.mobile__destinations .save-menu__item span {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------------ */
+/* Dialogs as sheets                                                  */
+/* ------------------------------------------------------------------ */
+
+.mobile .dialog--sheet {
+  position: fixed;
+  inset: auto 0 0 0;
+  width: 100%;
+  max-width: none;
+  max-height: 92dvh;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  transform: none;
+}
+
+.mobile .dialog--sheet .dialog__footer {
+  padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom));
+}
+
+.mobile .dialog--sheet .dialog__footer .btn {
+  min-height: 48px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Veils                                                              */
+/* ------------------------------------------------------------------ */
+
+.mobile__veil {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 0.35);
+  color: var(--text-strong);
+  font-size: var(--text-sm);
+}
+
+.mobile__veil p {
+  padding: 12px 18px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-md);
+}

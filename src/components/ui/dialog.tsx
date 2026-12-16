@@ -20,6 +20,12 @@ export interface DialogProps {
   persistent?: boolean;
   width?: number;
   labelledById?: string;
+  /**
+   * `sheet` presents the dialog as a bottom sheet that reaches the safe-area
+   * edge, which is how a phone shows a modal task; `dialog` is the centred
+   * desktop card. Same focus trapping and Escape handling either way.
+   */
+  variant?: "dialog" | "sheet";
 }
 
 export function Dialog({
@@ -30,6 +36,7 @@ export function Dialog({
   onClose,
   persistent = false,
   width = 480,
+  variant = "dialog",
 }: DialogProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
@@ -72,7 +79,7 @@ export function Dialog({
   return (
     <div className="dialog-backdrop" onPointerDown={() => !persistent && onClose()}>
       <div
-        className="dialog"
+        className={variant === "sheet" ? "dialog dialog--sheet" : "dialog"}
         role="dialog"
         aria-modal="true"
         aria-label={title}
