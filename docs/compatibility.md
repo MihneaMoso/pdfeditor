@@ -69,8 +69,10 @@ These are honest gaps, not claims of support:
 
 ### PDF capabilities
 
-- Existing page text objects cannot be edited natively. Free-text annotations
-  are additions. See [pdf-feature-support.md](pdf-feature-support.md).
+- Existing page text objects cannot be rewritten inside themselves. Editing a
+  line removes its glyphs and writes the replacement as real page content, so
+  the text is edited in place rather than covered. Free-text annotations are
+  additions. See [pdf-feature-support.md](pdf-feature-support.md).
 - Visual signatures are stamp images, not cryptographic PDF signatures.
 - Forms do not execute PDF JavaScript calculations/formatting/validation
   scripts.

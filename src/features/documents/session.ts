@@ -124,7 +124,6 @@ async function resolveLineStyle(
   let fontFamily = "helvetica";
   let dxRatio: number = FALLBACK_METRICS.dxRatio;
   let dyTopRatio: number = FALLBACK_METRICS.dyTopRatio;
-  let width = target.rect.width;
   let measured = false;
   const [color, measurement] = await Promise.all([
     readInkColor(document, page.ref, target.rect, page.size).catch(() => null),
@@ -146,10 +145,9 @@ async function resolveLineStyle(
     fontFamily = measurement.best.name;
     dxRatio = measurement.best.dxRatio;
     dyTopRatio = measurement.best.dyTopRatio;
-    width = measurement.best.width;
     measured = true;
   }
-  return { fontFamily, color, measured, dxRatio, dyTopRatio, width };
+  return { fontFamily, color, measured, dxRatio, dyTopRatio };
 }
 
 /**
@@ -275,9 +273,21 @@ export interface ResolvedLineStyle extends LineStyle {
   dxRatio: number;
   /** Glyph-run top minus box top, as a fraction of the type size. */
   dyTopRatio: number;
-  /** How wide the matched font draws the line's text, in points. */
-  width: number;
 }
+
+/**
+ * What a line looks like when nothing could be measured from the document (an
+ * encrypted file, a probe that failed): the standard face and the offsets the
+ * engine uses for it. A commit always writes the line back in *some* style —
+ * skipping the write would lose the line, since its original glyphs are gone.
+ */
+const FALLBACK_LINE_STYLE: ResolvedLineStyle = {
+  fontFamily: "helvetica",
+  color: null,
+  measured: false,
+  dxRatio: FALLBACK_METRICS.dxRatio,
+  dyTopRatio: FALLBACK_METRICS.dyTopRatio,
+};
 
 export interface TextEditState {
   /** A write is in flight (opening a line, or writing one back). */
@@ -702,10 +712,14 @@ export function createSession(options: SessionOptions): DocumentSession {
       return false;
     }
     const newText = state().textEdit.value;
-    const style = state().textEdit.style;
+    // The style falls back rather than skipping the write: the original glyphs
+    // are already gone, so an unwritten line would be lost entirely.
+    const style = state().textEdit.style ?? FALLBACK_LINE_STYLE;
     store.set({ textEdit: { ...state().textEdit, replacing: true, error: null } });
     try {
-      if (style !== null && newText.trim() !== "") {
+      // An emptied line writes nothing back — its glyphs are already gone, so
+      // the line is deleted rather than left half drawn.
+      if (newText.trim() !== "") {
         await flattenLineText(document, page, editing, newText, style);
         // Read the page back before claiming success: if the engine did not
         // write the text, the edit did not happen.

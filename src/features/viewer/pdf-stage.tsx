@@ -891,6 +891,9 @@ function TextLineEditor({
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
+        // Enter writes the line, so a touch keyboard should offer "done"
+        // rather than a return key that implies a second line.
+        enterKeyHint="done"
         value={value}
         disabled={busy}
         wrap="off"
