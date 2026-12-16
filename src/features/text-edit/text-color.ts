@@ -19,14 +19,33 @@
 import type { PdfDocument } from "../../pdf/engine/pdf-engine-adapter.ts";
 import type { PageBox, PageRef, PageSize } from "../../pdf/engine/types.ts";
 
-/** Render this many pixels per page point when sampling. */
-const SAMPLE_SCALE = 2.5;
-
+/**
+ * Pixels per page point to render when sampling.
+ *
+ * The number is chosen per line, not for the document: enough that a glyph stem
+ * of this type size is a couple of pixels wide (so its core is fully covered
+ * and the sample is the ink, not an antialiased edge), and no more — the raster
+ * is copied across the worker boundary whole, so rendering a page at 2.5× to
+ * read a few pixels of 28 pt text is the most expensive part of opening a line
+ * for editing.
+ */
+const PIXELS_PER_STEM = 2;
+/** A stem is this fraction of an em in a text face. */
+const STEM_RATIO = 0.09;
+/** At least this, so small text is still sampled finely. */
+const MIN_SAMPLE_SCALE = 1.5;
 /** Never render wider than this: the sample is a few pixels of ink. */
 const MAX_SAMPLE_WIDTH = 2048;
 
-/** How far a channel may sit from its cluster's core, 0–255. */
-const CLUSTER_SPREAD = 26;
+/**
+ * How far a channel may sit from its cluster's core, 0–255.
+ *
+ * Narrow: the cluster is the ink, not the antialiased edge of a stroke. A
+ * wider cluster averages the edges in and reads visibly lighter than the text
+ * was painted — which matters because this colour is what a replacement line is
+ * written in.
+ */
+const CLUSTER_SPREAD = 8;
 
 /** Below this, the region has no text to sample. */
 const MIN_CONTRAST = 30;
@@ -113,22 +132,27 @@ export function sampleInkColorFromRaster(
 }
 
 /**
- * Render the page upright at `SAMPLE_SCALE` and read the ink colour inside
- * `rect`. `null` when the page cannot be rendered or the sample is ambiguous.
+ * Render the page upright at the scale this line needs, and read the ink colour
+ * inside `rect`. `null` when the page cannot be rendered or the sample is
+ * ambiguous.
  */
 export async function readInkColor(
   document: PdfDocument,
   page: PageRef,
   rect: PageBox,
   size: PageSize,
+  /** The line's type size: it decides how finely the page is rendered. */
+  fontSize = rect.height,
 ): Promise<string | null> {
   if (size.width <= 0 || rect.width <= 0 || rect.height <= 0) return null;
-  const width = Math.min(MAX_SAMPLE_WIDTH, Math.max(64, Math.round(size.width * SAMPLE_SCALE)));
-  const scale = width / size.width;
+  // Enough pixels per glyph stem, never more than the cap allows.
+  const wanted = PIXELS_PER_STEM / (fontSize * STEM_RATIO);
+  const scale = Math.min(MAX_SAMPLE_WIDTH / size.width, Math.max(MIN_SAMPLE_SCALE, wanted));
+  const width = Math.max(64, Math.round(size.width * scale));
   try {
     // Rotation 0: the raster is upright, so page points map straight onto it.
     const raster = await document.renderRaster(page, width);
-    return sampleInkColorFromRaster(raster, rect, scale);
+    return sampleInkColorFromRaster(raster, rect, width / size.width);
   } catch {
     return null;
   }

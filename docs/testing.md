@@ -65,7 +65,7 @@ requires poppler's `pdftotext` (version 26.12.0 here) on `PATH`.
 | Unit tests                   | `vp test run` (unit project) | 29 passed (2 files)                                                                                    |
 | PDF integration tests        | `vp test run` (pdf project)  | 57 passed (5 files)                                                                                    |
 | All Vitest tests             | `vp test run`                | **86 passed, 7 files** (latest run: ~430 ms)                                                           |
-| Browser journeys             | `vp run e2e`                 | **20/20 passed in ~15 s** (headless Firefox, production build, 3 workers)                              |
+| Browser journeys             | `vp run e2e`                 | **21/21 passed in ~14 s** (headless Firefox, production build, 3 workers)                              |
 | Deployed-bundle smoke        | `vp run deploy-smoke`        | passed in ~3 s: static server over `dist/`, SPA fallback, sample document, in-place edit, library save |
 | Independent redaction checks | `vp run verify-redaction`    | **6/6 passed** using poppler 26.12.0                                                                   |
 | Engine proof of concept      | `vp run poc`                 | **19/19 steps passed**                                                                                 |
@@ -150,7 +150,7 @@ Run against the real EmbedPDF WASM runtime and the generated fixtures:
   verifier rejects a claimed replacement that never happened (negative
   control); the replaced area reads back through text geometry.
 
-### Browser journeys (`test/e2e/journeys.mjs`, 20 journeys)
+### Browser journeys (`test/e2e/journeys.mjs`, 21 journeys)
 
 Playwright Firefox, headless, against `vp preview` serving the production build.
 Each journey captures the exported bytes via an injected `URL.createObjectURL`
@@ -197,8 +197,11 @@ hook and inspects them where relevant; exports are also written to
     the replacement verification first, which checks the emptied line holds no
     text), reopen it and find the line gone while the rest of the page is
     searchable;
-19. empty search shows recovery message and app remains usable;
-20. phone-sized 390×780 viewport layout check.
+19. an edit to one page redraws only that page: with two pages on screen, the
+    click that opens a line and the commit that writes it each change exactly
+    one page's image, and their timings are recorded in the step line;
+20. empty search shows recovery message and app remains usable;
+21. phone-sized 390×780 viewport layout check.
 
 The browser journeys run with Playwright's full page API because Vitest browser
 mode exposes only locators for this project and could not evaluate captured

@@ -24,6 +24,12 @@ export interface PageSurfaceProps {
   document: PdfDocument;
   placement: PagePlacement;
   viewRotation: PdfRotation;
+  /**
+   * The page's content revision: when it changes, this page's image is drawn
+   * again. Pages are drawn independently, so a write to one page never
+   * re-rasterises its neighbours.
+   */
+  revision: number;
   /** Overlay content, in image-pixel coordinates. */
   children?: React.ReactNode;
   /** HTML overlay used for form widgets and in-place editors. */
@@ -47,6 +53,7 @@ function PageSurfaceImpl({
   document: pdfDocument,
   placement,
   viewRotation,
+  revision,
   children,
   htmlOverlay,
   onPointerDown,
@@ -112,7 +119,10 @@ function PageSurfaceImpl({
       objectUrlRef.current?.revoke();
       objectUrlRef.current = null;
     };
-  }, [pdfDocument, ref, placement.renderWidth, viewRotation]);
+    // `revision` is the page's own content counter: a new one means the engine's
+    // pixels for this page are stale, so the page is drawn again. Anything that
+    // did not change this page leaves the drawn image in place.
+  }, [pdfDocument, ref, placement.renderWidth, viewRotation, revision]);
 
   const toPagePoint = useCallback(
     (event: React.PointerEvent | React.MouseEvent): PagePoint => {

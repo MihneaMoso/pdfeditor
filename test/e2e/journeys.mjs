@@ -603,9 +603,12 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
       throw new Error(`the editor draws chrome over the text: ${name} = ${value}`);
     }
   }
-  // The caret keeps the line's own ink, so it does not introduce a colour.
+  // The caret keeps the line's own ink, so it does not introduce a colour. The
+  // line's ink is near-black, sampled from the render: the exact level is the
+  // renderer's, but it must be ink, not the editor's default colour.
   const caretColor = await editor.evaluate((element) => getComputedStyle(element).caretColor);
-  if (!/rgb\(5, 5, 5\)/.test(caretColor)) {
+  const channels = /rgb\((\d+), (\d+), (\d+)\)/.exec(caretColor)?.slice(1).map(Number);
+  if (channels === undefined || channels.some((value) => value > 16)) {
     throw new Error(`the caret is ${caretColor}, not the line's ink`);
   }
 
@@ -747,6 +750,101 @@ journey("delete a line of text and keep it gone", async (page) => {
   await page.getByRole("button", { name: "Find" }).click();
   await page.getByText(/1 match/i).waitFor({ timeout: 45_000 });
   step("line deletion", "empty line deleted, the rest of the page intact");
+});
+
+journey("an edit to one page redraws only that page", async (page) => {
+  await openFixture(page, "multipage");
+  // A tall stage so two pages are on screen at once: a page that should not
+  // redraw is then visible while the edited one is drawn again.
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Chapter 1");
+  await page.getByRole("button", { name: "Find" }).click();
+  const hit = page.locator(".overlay-hit").first();
+  await hit.waitFor({ timeout: 30_000 });
+  await hit.scrollIntoViewIfNeeded();
+  const hitBox = await hit.boundingBox();
+  if (hitBox === null) throw new Error("the search highlight is not on screen");
+
+  await page.setViewportSize({ width: 1280, height: 1800 });
+  // A resize redraws every page as the stage settles; wait for the drawing to
+  // stop before snapshotting, so what is counted afterwards is the edit's work.
+  await page.evaluate(
+    () =>
+      new Promise((done) => {
+        const stable = () => {
+          const images = Array.from(document.querySelectorAll(".page__image"));
+          const open = images.filter(
+            (image) => image instanceof HTMLImageElement && !image.complete,
+          );
+          return open.length === 0;
+        };
+        let last = "";
+        let calm = 0;
+        const tick = () => {
+          const signature = Array.from(document.querySelectorAll(".page__image"))
+            .map((image) => image.getAttribute("src"))
+            .join("|");
+          if (signature === last && stable()) calm += 1;
+          else calm = 0;
+          last = signature;
+          if (calm >= 3) done(undefined);
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
+  const images = () =>
+    page.evaluate(() =>
+      Array.from(document.querySelectorAll(".page__image")).map(
+        (image) => image.getAttribute("src") ?? "",
+      ),
+    );
+  const before = await images();
+  if (before.length < 2) throw new Error("expected two pages on screen");
+
+  await page.mouse.click(hitBox.x + hitBox.width * 0.25, hitBox.y + hitBox.height / 2);
+  const editor = page.getByRole("textbox", { name: /Edit text on page/ });
+  await editor.waitFor({ timeout: 30_000 });
+  // The edited page must be drawn again: its glyphs changed.
+  await page.waitForFunction(
+    (previous) => {
+      const images = Array.from(document.querySelectorAll(".page__image"));
+      return (
+        images.length > 0 &&
+        (images[0].getAttribute("src") ?? "") !== previous[0] &&
+        images[0].complete
+      );
+    },
+    before,
+    { timeout: 45_000 },
+  );
+
+  const afterOpen = await images();
+  const redrawn = afterOpen.filter((src, index) => src !== before[index]).length;
+  if (redrawn > 1) {
+    throw new Error(`opening a line edit redrew ${redrawn} pages, expected 1`);
+  }
+
+  await editor.press("Escape");
+  await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
+  await page.waitForFunction(
+    (previous) => {
+      const images = Array.from(document.querySelectorAll(".page__image"));
+      return (
+        images.length > 0 &&
+        (images[0].getAttribute("src") ?? "") !== previous[0] &&
+        images[0].complete
+      );
+    },
+    afterOpen,
+    { timeout: 45_000 },
+  );
+  const afterCommit = await images();
+  const redrawnAgain = afterCommit.filter((src, index) => src !== afterOpen[index]).length;
+  if (redrawnAgain > 1) {
+    throw new Error(`committing a line edit redrew ${redrawnAgain} pages, expected 1`);
+  }
+  step("one page, one redraw", `open and commit each redrew 1 of ${before.length} pages`);
 });
 
 journey("stay usable after a failed search", async (page) => {

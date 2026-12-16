@@ -114,11 +114,16 @@ export interface LineStyle {
  *
  * Both are read before any write. Once the original glyphs are redacted there
  * is no ink left to sample, so callers must resolve the style first.
+ *
+ * `candidates` is the session's memo of the fonts the document can write with:
+ * the engine list is the same until the document changes, so it is read once
+ * per document rather than once per line.
  */
 async function resolveLineStyle(
   document: PdfDocument,
   page: PdfPageInfo,
   target: TextEditTarget,
+  candidates: readonly string[],
 ): Promise<ResolvedLineStyle> {
   const fontSize = target.fontSize > 0 ? target.fontSize : 11;
   let fontFamily = "helvetica";
@@ -126,7 +131,7 @@ async function resolveLineStyle(
   let dyTopRatio: number = FALLBACK_METRICS.dyTopRatio;
   let measured = false;
   const [color, measurement] = await Promise.all([
-    readInkColor(document, page.ref, target.rect, page.size).catch(() => null),
+    readInkColor(document, page.ref, target.rect, page.size, fontSize).catch(() => null),
     (async () => {
       try {
         return await measureLine({
@@ -134,7 +139,7 @@ async function resolveLineStyle(
           text: target.text,
           fontSize,
           width: target.rect.width,
-          fontNames: await textFontCandidates(document),
+          fontNames: [...candidates],
         });
       } catch {
         return null;
@@ -329,11 +334,22 @@ export interface SessionState {
   password: { required: boolean; incorrect: boolean } | null;
   pages: PdfPageInfo[];
   /**
-   * Bumped every time the page list is re-read from the engine, which follows
-   * every write. Content-dependent caches (text layout) key on it, so they can
-   * never serve geometry from a revision the document no longer has.
+   * A counter per page, bumped when that page's content changed.
+   *
+   * The engine reports a page list that is new objects every time it is read,
+   * so "re-read the pages" would otherwise look like a change to the UI and
+   * re-render every visible page — the whole point of keying a page's image on
+   * its own revision is that an edit to one page re-rasterises that page alone.
+   * Caches that hold page geometry (text layout) key on the same number, so
+   * they can never serve geometry from a revision the page no longer has.
    */
-  contentRevision: number;
+  pageRevisions: readonly number[];
+  /**
+   * The fonts this document can write with, read once per document: the engine
+   * list changes only when the document changes, and a line edit asks for it.
+   * `null` until it has been read.
+   */
+  fontCandidates: readonly string[] | null;
   scale: number;
   zoomMode: ZoomMode;
   currentPage: number;
@@ -479,7 +495,8 @@ export function createSession(options: SessionOptions): DocumentSession {
     libraryId: options.libraryId ?? null,
     password: null,
     pages: [],
-    contentRevision: 0,
+    pageRevisions: [],
+    fontCandidates: null,
     scale: BASE_PX_PER_POINT,
     zoomMode: "custom",
     currentPage: 0,
@@ -546,12 +563,53 @@ export function createSession(options: SessionOptions): DocumentSession {
     store.set({ canUndo: document.canUndo, canRedo: document.canRedo });
   };
 
+  /**
+   * Re-read the page list, but only when the document's structure actually
+   * changed. The engine hands back new page objects (and new page references)
+   * on every read, so publishing them unconditionally would make the stage
+   * rebuild every page: an edit to one line would re-rasterise the whole
+   * visible document. When the list is the same as the one the UI already
+   * holds, the existing objects are kept and nothing is published.
+   */
   const syncPages = async (): Promise<void> => {
     const pages = await document.listPages();
+    const current = state().pages;
+    const unchanged =
+      current.length === pages.length && JSON.stringify(current) === JSON.stringify(pages);
+    if (unchanged) return;
     store.set({
       pages,
       currentPage: Math.min(state().currentPage, Math.max(0, pages.length - 1)),
-      contentRevision: state().contentRevision + 1,
+      pageRevisions: pages.map((_, index) => (state().pageRevisions[index] ?? 0) + 1),
+    });
+  };
+
+  /**
+   * Mark pages as changed, so exactly those pages redraw. A write that touched
+   * one page (a line edit, an annotation, a redaction) re-rasterises that page
+   * and no other.
+   */
+  const bumpPages = (indices: readonly number[]): void => {
+    const current = state().pageRevisions;
+    let changed = false;
+    const next = current.map((value, index) => {
+      if (!indices.includes(index)) return value;
+      changed = true;
+      return value + 1;
+    });
+    for (const index of indices) {
+      if (next[index] === undefined) {
+        next[index] = 1;
+        changed = true;
+      }
+    }
+    if (changed) store.set({ pageRevisions: next });
+  };
+
+  /** Every page changed: pages were added, removed, moved or turned. */
+  const bumpAllPages = (): void => {
+    store.set({
+      pageRevisions: state().pages.map((_, index) => (state().pageRevisions[index] ?? 0) + 1),
     });
   };
 
@@ -693,6 +751,51 @@ export function createSession(options: SessionOptions): DocumentSession {
    * This is the only place a typed change becomes page content, so a single
    * implementation — and a single read-back check — covers all of them.
    */
+  /**
+   * How a line looks, memoised per line.
+   *
+   * Measuring a line costs a raster of the page (for the ink) and a probe
+   * document (for the font), and a user who clicks out of a line and straight
+   * back in asks for the same answer twice. The key carries the page's
+   * revision, so a line that was rewritten is measured again — the line that
+   * replaced it is new text and its look is its own.
+   */
+  const styleCache = new Map<string, ResolvedLineStyle>();
+  const styleCacheKey = (target: TextEditTarget): string => {
+    const page = state().pages[target.pageIndex];
+    return [
+      target.pageIndex,
+      state().pageRevisions[target.pageIndex] ?? 0,
+      page === undefined ? "?" : page.size.width,
+      target.fontSize,
+      target.rect.x.toFixed(2),
+      target.rect.y.toFixed(2),
+      target.rect.width.toFixed(2),
+      target.text,
+    ].join("|");
+  };
+
+  const resolveStyleFor = async (
+    target: TextEditTarget,
+  ): Promise<{ style: ResolvedLineStyle; candidates: readonly string[] }> => {
+    const page = state().pages[target.pageIndex];
+    if (page === undefined) {
+      return { style: FALLBACK_LINE_STYLE, candidates: [...FONT_FAMILIES] };
+    }
+    const cached = styleCache.get(styleCacheKey(target));
+    if (cached !== undefined) return { style: cached, candidates: [] };
+    let candidates = state().fontCandidates;
+    if (candidates === null) {
+      candidates = await textFontCandidates(document);
+      store.set({ fontCandidates: candidates });
+    }
+    const style = await resolveLineStyle(document, page, target, candidates);
+    // Measuring is the expensive part of opening a line, so the answer is kept
+    // for the next time the same line is edited.
+    styleCache.set(styleCacheKey(target), style);
+    return { style, candidates };
+  };
+
   const commitLineEdit = async (): Promise<boolean> => {
     const editing = state().textEdit.editing;
     // Nothing open, or a write already in flight: the second caller waits for
@@ -756,7 +859,7 @@ export function createSession(options: SessionOptions): DocumentSession {
         },
       });
       syncHistory();
-      await syncPages();
+      bumpPages([editing.pageIndex]);
       await syncRedactionMarks();
       return true;
     } catch (error) {
@@ -793,7 +896,9 @@ export function createSession(options: SessionOptions): DocumentSession {
     if (current.editing !== null && current.replacing) return false;
     store.set({ textEdit: { ...current, replacing: true, error: null } });
     try {
-      const style = await resolveLineStyle(document, page, target);
+      // Read how the line looks first: once its glyphs are removed there is no ink
+      // left to sample, and the line's own text is the only thing to measure.
+      const { style } = await resolveStyleFor(target);
       await redactLine(document, page, target);
       store.set({
         dirty: true,
@@ -807,7 +912,7 @@ export function createSession(options: SessionOptions): DocumentSession {
         },
       });
       syncHistory();
-      await syncPages();
+      bumpPages([target.pageIndex]);
       await syncRedactionMarks();
       return true;
     } catch (error) {
@@ -1315,7 +1420,10 @@ export function createSession(options: SessionOptions): DocumentSession {
           selectedAnnotation: null,
         });
         syncHistory();
+        // Redaction can touch any page and removes overlapping annotations
+        // wherever they are, so every page redraws.
         await syncPages();
+        bumpAllPages();
         return (
           `Redaction applied: ${refs.length} mark${refs.length === 1 ? "" : "s"}` +
           (removed > 0
@@ -1413,6 +1521,7 @@ export function createSession(options: SessionOptions): DocumentSession {
         await document.rotatePages(refs, rotation);
         store.set({ dirty: true });
         await syncPages();
+        bumpAllPages();
         syncHistory();
       } catch (error) {
         fail(error);
@@ -1424,6 +1533,7 @@ export function createSession(options: SessionOptions): DocumentSession {
         await document.deletePages(refs);
         store.set({ dirty: true });
         await syncPages();
+        bumpAllPages();
         syncHistory();
       } catch (error) {
         fail(error);
@@ -1435,6 +1545,7 @@ export function createSession(options: SessionOptions): DocumentSession {
         await document.copyPages(refs, "end");
         store.set({ dirty: true });
         await syncPages();
+        bumpAllPages();
         syncHistory();
       } catch (error) {
         fail(error);
@@ -1446,6 +1557,7 @@ export function createSession(options: SessionOptions): DocumentSession {
         await document.reorderPages(refs, position);
         store.set({ dirty: true });
         await syncPages();
+        bumpAllPages();
         syncHistory();
       } catch (error) {
         fail(error);
@@ -1457,6 +1569,7 @@ export function createSession(options: SessionOptions): DocumentSession {
         await document.insertBlankPage({ size, count: 1 }, "end");
         store.set({ dirty: true });
         await syncPages();
+        bumpAllPages();
         syncHistory();
       } catch (error) {
         fail(error);
@@ -1469,6 +1582,7 @@ export function createSession(options: SessionOptions): DocumentSession {
         await document.insertPagesFrom(bytes, "end");
         store.set({ dirty: true });
         await syncPages();
+        bumpAllPages();
         syncHistory();
         fileName;
       } catch (error) {

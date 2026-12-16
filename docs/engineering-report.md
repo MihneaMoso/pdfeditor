@@ -177,7 +177,7 @@ deployed `dist/` needs only a static HTTPS host; no Bun/Node runtime.
 | Unit tests (2 files)            | `vp test run`             | 29 passed                                                              |
 | PDF integration tests (5 files) | `vp test run`             | 57 passed                                                              |
 | All Vitest tests                | `vp test run`             | **86 passed (7 files), ~410 ms**                                       |
-| Browser journeys                | `vp run e2e`              | **20/20 passed in ~15 s** (headless Firefox, production build preview) |
+| Browser journeys                | `vp run e2e`              | **21/21 passed in ~14 s** (headless Firefox, production build preview) |
 | Independent redaction check     | `vp run verify-redaction` | **6/6 poppler checks passed**                                          |
 | Proof-of-concept smoke          | `vp run poc`              | **19/19 steps passed**                                                 |
 | Production build                | `vp build`                | succeeded; `dist/` 12 MiB; chunk-size warning for engine chunks        |

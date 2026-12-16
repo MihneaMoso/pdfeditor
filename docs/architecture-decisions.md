@@ -254,7 +254,42 @@ the browser supports it.
 - Serialization mode is unchanged (ADR-008): redaction still forces full
   rewrites. A library save is the same verified bytes a download would produce.
 
-## ADR-010 — The left panel lists every section at once
+## ADR-010 — One page's edit redraws one page
+
+**Decision.** The session keeps a revision counter **per page** (`pageRevisions`).
+A write bumps the pages it touched — a line edit, an annotation, a redaction
+bumps those pages; adding, removing, moving or turning pages bumps all of them
+— and `PageSurface` keys its engine render on its own page's revision.
+Refreshing the page list (`syncPages`) keeps the page objects the UI already
+holds when the document's structure has not changed, and publishes new ones only
+when it has.
+
+**Why.** The engine hands back new page objects, with new page references, on
+every page-list read. Publishing them unconditionally made the stage rebuild
+every page, and a new page reference made every visible page re-rasterise from
+the engine. A line edit — remove the glyphs, then write the replacement back —
+did that twice, so opening a line stuttered as hard as committing one, on any
+document. Re-reading the page list on every write also looked like a change to
+React even when nothing had changed.
+
+**Consequences.**
+
+- The edit's own work is what it costs: a cached line opens in about 16 ms, a
+  first-time edit of a line measures it (a raster of the page for its ink, a
+  probe document for its font) and lands around 80 ms.
+- The measured line's look (font, offsets, sampled ink) is memoised per line,
+  keyed by the page's revision, so clicking out of a line and straight back in
+  does not measure it twice.
+- The ink sample renders the page at the scale that line needs — two pixels per
+  glyph stem, never more than a capped width — with the sample taken from the
+  ink core (a tight luminance cluster), so a 28 pt line no longer costs a raster
+  at 2.5× the page to read a few pixels.
+- A browser journey asserts the invariant: with two pages on screen, opening a
+  line and committing it each redraw **one** page. It fails if the session ever
+  re-rasterises its neighbours again (reverting to a page-list refresh makes it
+  fail, and the suite takes four times as long).
+
+## ADR-011 — The left panel lists every section at once
 
 **Decision.** The workspace panel is a vertical list of all six sections
 (Pages, Organize, Annotate, Forms, Search, Document) that is always fully
@@ -269,7 +304,7 @@ and made the hidden ones undiscoverable.
 content area scrolls independently, so no section can push another out of
 reach. Section state lives in `workspace` (one `openPanel` at a time).
 
-## ADR-011 — Metadata sanitization is narrowly scoped and verified
+## ADR-012 — Metadata sanitization is narrowly scoped and verified
 
 **Decision.** The separate "Remove metadata and export" action clears the PDF
 Info-dictionary standard fields (`Title`, `Author`, `Subject`, `Keywords`,

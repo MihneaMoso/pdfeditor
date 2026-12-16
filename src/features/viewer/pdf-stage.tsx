@@ -225,13 +225,13 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
     }
   }, [layout, session, state.currentPage]);
 
-  // ---- text layouts, loaded once per page and content revision ----------
-  // A write (a replacement, a redaction) changes a page's text geometry, so
-  // the cache is keyed by the session's content revision as well: hit-testing
-  // can never use a layout from a revision the page no longer has.
+  // ---- text layouts, loaded once per page and page revision ---------------
+  // A write (a replacement, a redaction) changes a page's text geometry, so the
+  // cache is keyed by the page's own revision as well: hit-testing can never
+  // use a layout from a revision the page no longer has.
   const loadLayout = useCallback(
-    async (page: PdfPageInfo): Promise<TextLayout | null> => {
-      const key = `${JSON.stringify(page.ref)}|${state.contentRevision}`;
+    async (page: PdfPageInfo, pageIndex: number): Promise<TextLayout | null> => {
+      const key = `${JSON.stringify(page.ref)}|${state.pageRevisions[pageIndex] ?? 0}`;
       const cached = texts.get(key);
       if (cached !== undefined) return cached.layout;
       setTexts((current) => new Map(current).set(key, { layout: null, loading: true }));
@@ -244,7 +244,7 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
         return null;
       }
     },
-    [document, state.contentRevision, texts],
+    [document, state.pageRevisions, texts],
   );
 
   /**
@@ -441,7 +441,7 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
             void beginTextEdit(pageIndex, point);
             return;
           }
-          const pageLayout = await loadLayout(page);
+          const pageLayout = await loadLayout(page, pageIndex);
           if (pageLayout === null) return;
           const from = pageLayout.charAt(start);
           const to = pageLayout.charAt(end);
@@ -711,6 +711,9 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
         document={document}
         placement={placement}
         viewRotation={placement.page.rotation as PdfRotation}
+        // Only this page's image redraws when this page's content changed: the
+        // session bumps one revision per page, not one for the document.
+        revision={state.pageRevisions[index] ?? 0}
         htmlOverlay={renderHtmlOverlay(placement)}
         onPointerDown={(event, point) => handlePointerDown(event, index, point)}
         onPointerMove={(event, point) => handlePointerMove(event, index, point)}
