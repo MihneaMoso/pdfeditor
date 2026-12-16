@@ -625,8 +625,18 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
   // Rewrite the line with itself (plus a space, which paints nothing): the
   // page must look the same afterwards — same font, size, colour, position,
   // with no box drawn around the text.
+  // Shortcuts belong to the line while it is being typed in: "e" is an "e", not
+  // a switch to the edit-text tool, and "+" is not a zoom keystroke.
   await editor.press("End");
-  await editor.type(" ");
+  const toolBefore = await page.locator("[data-tool]").first().getAttribute("data-tool");
+  await editor.type("e+");
+  await editor.press("Backspace");
+  await editor.press("Backspace");
+  await editor.press("End");
+  const toolAfter = await page.locator("[data-tool]").first().getAttribute("data-tool");
+  if (toolBefore !== toolAfter) {
+    throw new Error(`typing switched the tool from ${toolBefore} to ${toolAfter}`);
+  }
   await editor.press("Escape");
   await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
   await page.waitForFunction(
