@@ -58,11 +58,11 @@ requires poppler's `pdftotext` (version 26.12.0 here) on `PATH`.
 
 | Check                        | Command                      | Result                                                                        |
 | ---------------------------- | ---------------------------- | ----------------------------------------------------------------------------- |
-| Format / lint / type check   | `vp check`                   | 0 errors, 57 warnings in 64 files                                             |
+| Format / lint / type check   | `vp check`                   | 0 errors, 57 warnings in 65 files                                             |
 | Unit tests                   | `vp test run` (unit project) | 29 passed (2 files)                                                           |
 | PDF integration tests        | `vp test run` (pdf project)  | 57 passed (5 files)                                                           |
 | All Vitest tests             | `vp test run`                | **86 passed, 7 files** (latest run: ~430 ms)                                  |
-| Browser journeys             | `vp run e2e`                 | **19/19 passed in ~13 s** (headless Firefox, production build, 3 workers)     |
+| Browser journeys             | `vp run e2e`                 | **20/20 passed in ~15 s** (headless Firefox, production build, 3 workers)     |
 | Independent redaction checks | `vp run verify-redaction`    | **6/6 passed** using poppler 26.12.0                                          |
 | Engine proof of concept      | `vp run poc`                 | **19/19 steps passed**                                                        |
 | Production build             | `vp build`                   | succeeded; `dist/` 12 MiB; one chunk-size warning from engine chunks          |
@@ -146,7 +146,7 @@ Run against the real EmbedPDF WASM runtime and the generated fixtures:
   verifier rejects a claimed replacement that never happened (negative
   control); the replaced area reads back through text geometry.
 
-### Browser journeys (`test/e2e/journeys.mjs`, 19 journeys)
+### Browser journeys (`test/e2e/journeys.mjs`, 20 journeys)
 
 Playwright Firefox, headless, against `vp preview` serving the production build.
 Each journey captures the exported bytes via an injected `URL.createObjectURL`
@@ -189,8 +189,12 @@ hook and inspects them where relevant; exports are also written to
     by clicking away, a second edit is committed with Escape (Escape saves, it
     does not discard); the export is reopened and the new text is found while
     the original is not;
-18. empty search shows recovery message and app remains usable;
-19. phone-sized 390×780 viewport layout check.
+18. delete a line: empty the line, commit with Escape, export (the export runs
+    the replacement verification first, which checks the emptied line holds no
+    text), reopen it and find the line gone while the rest of the page is
+    searchable;
+19. empty search shows recovery message and app remains usable;
+20. phone-sized 390×780 viewport layout check.
 
 The browser journeys run with Playwright's full page API because Vitest browser
 mode exposes only locators for this project and could not evaluate captured

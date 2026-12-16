@@ -703,6 +703,42 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
   );
 });
 
+journey("delete a line of text and keep it gone", async (page) => {
+  await openFixture(page, "simple");
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Sample Document");
+  await page.getByRole("button", { name: "Find" }).click();
+  const hit = page.locator(".overlay-hit").first();
+  await hit.waitFor({ timeout: 30_000 });
+  await hit.scrollIntoViewIfNeeded();
+  const hitBox = await hit.boundingBox();
+  if (hitBox === null) throw new Error("the search highlight is not on screen");
+  await page.mouse.click(hitBox.x + hitBox.width * 0.25, hitBox.y + hitBox.height / 2);
+  const editor = page.getByRole("textbox", { name: /Edit text on page/ });
+  await editor.waitFor({ timeout: 45_000 });
+  // Empty the line: the glyphs are already gone from the page, and nothing is
+  // written back, so the line is deleted rather than left half drawn.
+  await editor.fill("");
+  await editor.press("Escape");
+  await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
+  const bytes = await exportAndCapture(page);
+  await writeFile(resolve(outDir, "e2e-textdelete.pdf"), bytes);
+
+  // The export verifies the deletion and reopens: the line must be gone.
+  await page.goto(baseUrl);
+  await page.getByRole("heading", { name: /open a pdf/i }).waitFor({ timeout: 30_000 });
+  await page.setInputFiles("[data-e2e-open]", resolve(outDir, "e2e-textdelete.pdf"));
+  await page.locator(".page__image").first().waitFor({ timeout: 45_000 });
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Sample Document");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/no match for/i).waitFor({ timeout: 45_000 });
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Jane Doe");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/1 match/i).waitFor({ timeout: 45_000 });
+  step("line deletion", "empty line deleted, the rest of the page intact");
+});
+
 journey("stay usable after a failed search", async (page) => {
   await openFixture(page, "simple");
   await page.getByRole("button", { name: "Search" }).click();

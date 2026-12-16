@@ -24,7 +24,7 @@ The global `vp` CLI can be used instead of `./node_modules/.bin/vp` once Vite+ i
 ./node_modules/.bin/vp run verify:fast          # everything except the browser journeys
 ./node_modules/.bin/vp check                    # format, lint and strict type check
 ./node_modules/.bin/vp test run                 # 86 unit + PDF integration tests
-./node_modules/.bin/vp run e2e                  # build, preview, 19 Playwright journeys
+./node_modules/.bin/vp run e2e                  # build, preview, 20 Playwright journeys
 ./node_modules/.bin/vp run verify-redaction     # independent poppler checks (needs pdftotext)
 ./node_modules/.bin/vp run poc                  # engine proof-of-concept smoke test
 ./node_modules/.bin/vp run benchmark            # repeatable engine benchmarks
