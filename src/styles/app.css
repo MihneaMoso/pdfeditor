@@ -560,9 +560,6 @@
   font-family: Helvetica, Arial, sans-serif;
   /* The caret is the only affordance: it keeps the text's own ink colour. */
   caret-color: currentcolor;
-  /* Typing replaces glyphs in place; it never selects or decorates them. */
-  user-select: text;
-  -webkit-user-select: text;
 }
 
 .text-edit textarea:focus,
