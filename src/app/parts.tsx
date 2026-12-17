@@ -18,6 +18,7 @@ import {
   deleteFromLibrary,
   listLibrary,
   readFromLibrary,
+  sameEntries,
   savedAgo,
   type LibraryEntryInfo,
 } from "../features/documents/library.ts";
@@ -97,9 +98,13 @@ export function useDocumentOpening(workspace: Workspace): DocumentOpening {
 
   const refreshLibrary = useCallback(async () => {
     try {
-      setLibraryDocs(await listLibrary());
+      const next = await listLibrary();
+      // Replace the list only when it actually differs. `listLibrary` builds a
+      // fresh array every call, so an unconditional set is a state update with a
+      // new identity — which renders the shell, which refreshes again, forever.
+      setLibraryDocs((current) => (sameEntries(current, next) ? current : next));
     } catch {
-      setLibraryDocs([]);
+      setLibraryDocs((current) => (current.length === 0 ? current : []));
     }
   }, []);
 
@@ -216,14 +221,22 @@ export function useDocumentOpening(workspace: Workspace): DocumentOpening {
   };
 }
 
-/** Refresh the stored documents while nothing is open, which is when they show. */
+/**
+ * The stored documents while nothing is open, which is when they show.
+ *
+ * The dependency is the refresh function itself, not the `opening` object that
+ * carries it: that object is rebuilt on every render, so depending on it would
+ * re-run this effect on every render — including the renders its own state
+ * update causes, which is a loop that never stops while nothing is open. The
+ * refresh is idempotent, so an extra call costs nothing.
+ */
 export function useLibraryWhenIdle(opening: DocumentOpening, idle: boolean): LibraryEntryInfo[] {
-  const docs = opening.libraryDocs;
+  const refresh = opening.refreshLibrary;
   useEffect(() => {
     if (!idle) return;
-    void opening.refreshLibrary();
-  }, [idle, opening]);
-  return docs;
+    void refresh();
+  }, [idle, refresh]);
+  return opening.libraryDocs;
 }
 
 /* ------------------------------------------------------------------ */

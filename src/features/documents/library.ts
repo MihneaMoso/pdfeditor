@@ -81,6 +81,20 @@ export async function listLibrary(): Promise<LibraryEntryInfo[]> {
   }
 }
 
+/** Whether two listings describe the same documents in the same order. */
+export function sameEntries(
+  a: readonly LibraryEntryInfo[],
+  b: readonly LibraryEntryInfo[],
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (entry, index) =>
+      entry.id === b[index].id &&
+      entry.fileName === b[index].fileName &&
+      entry.savedAt === b[index].savedAt,
+  );
+}
+
 /** The full bytes of a saved document, or `null` when it is gone. */
 export async function readFromLibrary(id: string): Promise<LibraryEntry | null> {
   if (!hasIndexedDb()) return null;
