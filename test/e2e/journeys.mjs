@@ -921,6 +921,19 @@ journey("edit and save on the phone layout", async (page) => {
   if (shape.tabs !== 6) throw new Error(`${shape.tabs} sections on the phone, expected 6`);
   if (!shape.fits || shape.pageWidth > 390) throw new Error("the phone layout overflows sideways");
   if (shape.smallTargets > 0) throw new Error(`${shape.smallTargets} touch targets below 44 px`);
+  // Android Chrome's Auto Dark Theme would recolour the editor text white on
+  // the still-white PDF page. `only light` (meta + root CSS) opts the app out;
+  // its own dark theme is declared explicitly instead.
+  const colourScheme = await page.evaluate(() => ({
+    meta: document.querySelector('meta[name="color-scheme"]')?.getAttribute("content"),
+    root: getComputedStyle(document.documentElement).colorScheme,
+  }));
+  if (colourScheme.meta !== "only light") {
+    throw new Error(`the page does not opt out of Auto Dark Theme: meta is ${colourScheme.meta}`);
+  }
+  if (!/\bonly\b/.test(colourScheme.root) || !/\blight\b/.test(colourScheme.root)) {
+    throw new Error(`the root color-scheme is ${colourScheme.root}, not light only`);
+  }
   const touchAction = await page
     .locator(".page__canvas")
     .first()
@@ -1023,13 +1036,29 @@ journey("edit and save on the phone layout", async (page) => {
   await editor.waitFor({ timeout: 30_000 });
   const look = await editor.evaluate((element) => {
     const style = getComputedStyle(element);
-    return { size: parseFloat(style.fontSize), family: style.fontFamily, color: style.color };
+    return {
+      size: parseFloat(style.fontSize),
+      family: style.fontFamily,
+      color: style.color,
+      fill: style.webkitTextFillColor,
+      scheme: style.colorScheme,
+      forced: style.forcedColorAdjust,
+    };
   });
   if (!/helvetica/i.test(look.family)) throw new Error(`the phone editor uses ${look.family}`);
   if (look.size < 8) throw new Error(`the phone editor draws ${look.size}px text`);
   const inkChannels = /rgb\((\d+), (\d+), (\d+)\)/.exec(look.color)?.slice(1).map(Number);
   if (inkChannels === undefined || inkChannels.some((value) => value > 16)) {
     throw new Error(`the phone editor draws invisible ${look.color} text`);
+  }
+  if (look.fill !== look.color) {
+    throw new Error(`the phone editor fill ${look.fill} disagrees with its ink ${look.color}`);
+  }
+  if (!/\bonly\b/.test(look.scheme) || !/\blight\b/.test(look.scheme)) {
+    throw new Error(`the phone editor does not pin its colour scheme: ${look.scheme}`);
+  }
+  if (look.forced !== "none") {
+    throw new Error(`the phone editor allows forced colour adjustment: ${look.forced}`);
   }
   if (await pageImageBlanked(page)) {
     throw new Error("the phone page blanked while the line editor opened");

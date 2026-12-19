@@ -545,6 +545,11 @@
   padding: 0;
   margin: 0;
   overflow: visible;
+  /* The editor sits on the PDF page, whose own colours are never inverted:
+     keep forced colour schemes (Chrome Android's Auto Dark Theme, OS forced
+     colours) from recolouring its text away from the page's ink. */
+  color-scheme: only light;
+  forced-color-adjust: none;
 }
 
 /* The line just committed stays painted at the same geometry until the page's
@@ -576,9 +581,6 @@
   font-family: Helvetica, Arial, sans-serif;
   /* The caret is the only affordance: it keeps the text's own ink colour. */
   caret-color: currentcolor;
-  /* Its own compositing layer: iOS drops the glyphs of a textarea inside a
-     momentum scrolled container (the stage) unless it is composited itself. */
-  transform: translateZ(0);
 }
 
 .text-edit textarea:focus,
