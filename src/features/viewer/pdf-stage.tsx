@@ -1060,12 +1060,17 @@ function TextLineEditor({
         // rather than a return key that implies a second line.
         enterKeyHint="done"
         value={draft}
-        disabled={busy}
+        // Not `disabled`: iOS WebKit renders disabled textareas with its own
+        // lightened/white text rules, and the line must stay the same ink
+        // while a write is in flight.
+        readOnly={busy}
+        aria-busy={busy || undefined}
         wrap="off"
         style={{
           fontSize: `${fontPx}px`,
           lineHeight: `${lineHeightPx}px`,
           color: ink,
+          WebkitTextFillColor: ink,
           fontFamily: face.fontFamily,
           fontWeight: face.fontWeight,
           fontStyle: face.fontStyle,

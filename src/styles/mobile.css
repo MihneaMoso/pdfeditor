@@ -172,7 +172,6 @@
   padding: var(--space-4) var(--space-3);
   overflow-y: auto;
   overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
 }
 
 .mobile__open h1 {
@@ -274,7 +273,10 @@
   overflow-x: hidden;
   touch-action: pan-y pinch-zoom;
   overscroll-behavior-y: contain;
-  -webkit-overflow-scrolling: touch;
+  /* Deliberately no `-webkit-overflow-scrolling: touch`: on iOS that legacy
+     momentum-scroll layer makes the text of a focused textarea inside it
+     render white/invisible while typing. Modern iOS scrolls with momentum by
+     default. */
 }
 
 .mobile__stage .page__canvas {
@@ -367,7 +369,6 @@
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
-  -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 
@@ -398,7 +399,6 @@
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
-  -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 
@@ -614,7 +614,6 @@
   padding: var(--space-3) var(--space-2) calc(var(--space-4) + env(safe-area-inset-bottom));
   overflow-y: auto;
   overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
 }
 
 /* Destinations inside the save sheet: full-width rows with a 48 px target. */

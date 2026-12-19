@@ -564,20 +564,26 @@
   padding: 0;
   resize: none;
   overflow: hidden;
-  background: transparent;
+  /* A transparent background must be white-transparent, not the keyword
+     `transparent`: WebKit composites black-transparent textarea backgrounds
+     incorrectly and can wash the text out to white on iOS. `appearance: none`
+     also stops iOS drawing its native field surface over the page. */
+  background-color: rgba(255, 255, 255, 0);
+  -webkit-appearance: none;
+  appearance: none;
   color: #1a1712;
+  -webkit-text-fill-color: currentcolor;
   font-family: Helvetica, Arial, sans-serif;
   /* The caret is the only affordance: it keeps the text's own ink colour. */
   caret-color: currentcolor;
+  /* Its own compositing layer: iOS drops the glyphs of a textarea inside a
+     momentum scrolled container (the stage) unless it is composited itself. */
+  transform: translateZ(0);
 }
 
 .text-edit textarea:focus,
 .text-edit textarea:focus-visible {
   outline: none;
-}
-
-.text-edit textarea:disabled {
-  opacity: 0.7;
 }
 
 /* A write that failed, reported in the line's own margin rather than as a

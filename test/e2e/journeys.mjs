@@ -621,7 +621,10 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
     };
   });
   const invisible = (value) =>
-    value === "rgba(0, 0, 0, 0)" || value === "transparent" || value === "none" || value === "0px";
+    /^rgba\(\d+, \d+, \d+, 0\)$/.test(value) ||
+    value === "transparent" ||
+    value === "none" ||
+    value === "0px";
   for (const [name, value] of Object.entries(chrome)) {
     if (!invisible(value)) {
       throw new Error(`the editor draws chrome over the text: ${name} = ${value}`);
