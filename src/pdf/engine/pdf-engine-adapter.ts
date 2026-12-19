@@ -38,6 +38,7 @@ import { resolveEngine } from "./create-engine.ts";
 import { normalizeError } from "./errors.ts";
 import {
   PDF_CAPABILITIES,
+  type PageBox,
   type PdfDocumentCapabilities,
   type PdfDocumentMetadata,
   type PdfFontInfo,
@@ -94,9 +95,11 @@ export interface PdfDocument {
   deleteAnnotation(page: PageRef, ref: AnnotationRef): Promise<void>;
   /**
    * A page's pixels at the given width, drawn upright (rotation 0). Used to
-   * read ink colour off the page; the local engine's raw render.
+   * read ink colour off the page; the local engine's raw render. When `area`
+   * is given only that page-space rectangle is rendered, which is all the ink
+   * sampler needs and avoids rasterising a whole page for one line.
    */
-  renderRaster(page: PageRef, width: number): Promise<PdfRaster>;
+  renderRaster(page: PageRef, width: number, area?: PageBox): Promise<PdfRaster>;
   /** The document's AcroForm fields. */
   listFormFields(): Promise<unknown>;
   /**
@@ -325,7 +328,7 @@ export class EmbedPdfDocument implements PdfDocument {
     }
   }
 
-  async renderRaster(page: PageRef, width: number): Promise<PdfRaster> {
+  async renderRaster(page: PageRef, width: number, area?: PageBox): Promise<PdfRaster> {
     try {
       const handle = this.handle.page(page);
       // `raw` is the local engine's pixel render; the shared type exposes only
@@ -334,9 +337,14 @@ export class EmbedPdfDocument implements PdfDocument {
         raw(options: {
           viewport: { kind: "width"; width: number };
           rotation: number;
+          target?: { kind: "rect"; rect: PageBox };
         }): Promise<PdfRaster>;
       };
-      return await renderer.raw({ viewport: { kind: "width", width }, rotation: 0 });
+      return await renderer.raw({
+        viewport: { kind: "width", width },
+        rotation: 0,
+        ...(area === undefined ? {} : { target: { kind: "rect" as const, rect: area } }),
+      });
     } catch (error) {
       throw normalizeError(error);
     }

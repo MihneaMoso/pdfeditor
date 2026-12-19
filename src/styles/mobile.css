@@ -263,7 +263,10 @@
 }
 
 /* The stage scrolls the document with one finger whenever the active tool does
-   not need the gesture itself; a drawing tool takes the pointer instead. */
+   not need the gesture itself; a drawing tool takes the pointer instead. The
+   page canvas must repeat the stage's touch-action because the desktop canvas
+   sets `none` for mouse drags, which would otherwise block touch pan and
+   pinch on the phone. */
 .mobile__stage .stage {
   width: 100%;
   /* The page is fitted to the width, so there is nothing to scroll sideways:
@@ -274,7 +277,15 @@
   -webkit-overflow-scrolling: touch;
 }
 
+.mobile__stage .page__canvas {
+  touch-action: pan-y pinch-zoom;
+}
+
 .mobile__stage .stage[data-tool="pan"] {
+  touch-action: pan-x pan-y pinch-zoom;
+}
+
+.mobile__stage .stage[data-tool="pan"] .page__canvas {
   touch-action: pan-x pan-y pinch-zoom;
 }
 
@@ -290,6 +301,24 @@
 .mobile__stage .stage[data-tool="stamp"],
 .mobile__stage .stage[data-tool="signature"] {
   /* The tool draws with the gesture, so the browser must not scroll it away. */
+  touch-action: none;
+}
+
+.mobile__stage
+  .stage:is(
+    [data-tool="freetext"],
+    [data-tool="square"],
+    [data-tool="circle"],
+    [data-tool="line"],
+    [data-tool="ink"],
+    [data-tool="highlight"],
+    [data-tool="underline"],
+    [data-tool="strikeout"],
+    [data-tool="redact"],
+    [data-tool="stamp"],
+    [data-tool="signature"]
+  )
+  .page__canvas {
   touch-action: none;
 }
 

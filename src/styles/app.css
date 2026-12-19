@@ -535,7 +535,8 @@
  * Never give this element chrome of its own: a backdrop here would cover the
  * text it is editing, which is precisely what the editor must not do.
  */
-.text-edit {
+.text-edit,
+.text-edit-ghost {
   position: absolute;
   z-index: var(--z-overlay);
   background: none;
@@ -544,6 +545,14 @@
   padding: 0;
   margin: 0;
   overflow: visible;
+}
+
+/* The line just committed stays painted at the same geometry until the page's
+ * new raster arrives, so committing does not flash the line away. */
+.text-edit-ghost {
+  pointer-events: none;
+  user-select: none;
+  white-space: pre;
 }
 
 .text-edit textarea {

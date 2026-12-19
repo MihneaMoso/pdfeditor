@@ -55,8 +55,11 @@ These are honest gaps, not claims of support:
 - **Screen readers / accessibility tooling** were not run. Controls use semantic
   HTML, labels, focus trapping and keyboard shortcuts, but no automated axe or
   screen-reader audit was performed.
-- **Pinch-to-zoom** is not implemented as a custom gesture; browser page zoom
-  and the app's zoom buttons/fit modes work.
+- **Pinch-to-zoom** on the mobile stage uses the browser's own page zoom (the
+  page canvas no longer blocks touch pinch and a two-finger gesture no longer
+  starts a selection drag); an in-app two-finger pinch that changes the
+  document's zoom scale is not implemented — the zoom controls and fit modes
+  are.
 - **Large real-world PDFs** beyond the 150-page synthetic fixture were not
   benchmarked in a browser; memory measurements are Node process RSS, not device
   browser memory.

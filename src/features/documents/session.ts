@@ -628,6 +628,26 @@ export function createSession(options: SessionOptions): DocumentSession {
         rect: annotation.rect,
         fromText: "quadPoints" in annotation && Array.isArray(annotation.quadPoints),
       }));
+    // Every mutation (including a line edit's redact and flatten) calls this,
+    // and almost none of them change the pending redaction list: publishing an
+    // identical list would rerender the stage for nothing.
+    const previous = state().redaction.marks;
+    const unchanged =
+      previous.length === marks.length &&
+      previous.every((mark, index) => {
+        const next = marks[index];
+        if (next === undefined) return false;
+        return (
+          JSON.stringify(mark.ref) === JSON.stringify(next.ref) &&
+          mark.pageIndex === next.pageIndex &&
+          mark.fromText === next.fromText &&
+          mark.rect.x === next.rect.x &&
+          mark.rect.y === next.rect.y &&
+          mark.rect.width === next.rect.width &&
+          mark.rect.height === next.rect.height
+        );
+      });
+    if (unchanged) return;
     store.set({ redaction: { ...state().redaction, marks } });
   };
 
@@ -756,16 +776,17 @@ export function createSession(options: SessionOptions): DocumentSession {
    *
    * Measuring a line costs a raster of the page (for the ink) and a probe
    * document (for the font), and a user who clicks out of a line and straight
-   * back in asks for the same answer twice. The key carries the page's
-   * revision, so a line that was rewritten is measured again — the line that
-   * replaced it is new text and its look is its own.
+   * back in asks for the same answer twice. The key carries the line's own
+   * geometry and text, so a line that was rewritten with new text or in a new
+   * place is measured again, while re-editing the same unchanged line reuses
+   * the measured look.
    */
   const styleCache = new Map<string, ResolvedLineStyle>();
   const styleCacheKey = (target: TextEditTarget): string => {
     const page = state().pages[target.pageIndex];
     return [
       target.pageIndex,
-      state().pageRevisions[target.pageIndex] ?? 0,
+      page === undefined ? "?" : JSON.stringify(page.ref),
       page === undefined ? "?" : page.size.width,
       target.fontSize,
       target.rect.x.toFixed(2),
@@ -932,7 +953,10 @@ export function createSession(options: SessionOptions): DocumentSession {
 
   const setTextEditValue = (value: string): void => {
     if (state().textEdit.editing === null) return;
-    store.set({ textEdit: { ...state().textEdit, value } });
+    // The editor draws its own draft; updating the store silently keeps the
+    // latest text available to commit/save/close without rerendering the whole
+    // workspace for every keystroke.
+    store.setSilent({ textEdit: { ...state().textEdit, value } });
   };
 
   /** Record a completed save: where it went, in words the user can act on. */

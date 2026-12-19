@@ -132,9 +132,13 @@ export function sampleInkColorFromRaster(
 }
 
 /**
- * Render the page upright at the scale this line needs, and read the ink colour
- * inside `rect`. `null` when the page cannot be rendered or the sample is
- * ambiguous.
+ * Render the line's own area upright at the scale it needs, and read the ink
+ * colour inside `rect`. `null` when the page cannot be rendered or the sample
+ * is ambiguous.
+ *
+ * Only a small padded band around the line is rendered rather than the whole
+ * page: a full-page raster of a large page is the slowest part of opening a
+ * line for editing, and none of the rest of the page is sampled.
  */
 export async function readInkColor(
   document: PdfDocument,
@@ -145,14 +149,38 @@ export async function readInkColor(
   fontSize = rect.height,
 ): Promise<string | null> {
   if (size.width <= 0 || rect.width <= 0 || rect.height <= 0) return null;
+  // Pad the sample area a little so antialiased glyph edges at the line band's
+  // border are not clipped by the render target.
+  const pad = Math.max(1, fontSize * 0.2);
+  const left = Math.max(0, rect.x - pad);
+  const top = Math.max(0, rect.y - pad);
+  const right = Math.min(size.width, rect.x + rect.width + pad);
+  const bottom = Math.min(size.height, rect.y + rect.height + pad);
+  const area: PageBox = {
+    x: left,
+    y: top,
+    width: right - left,
+    height: bottom - top,
+  };
+  if (area.width <= 0 || area.height <= 0) return null;
   // Enough pixels per glyph stem, never more than the cap allows.
   const wanted = PIXELS_PER_STEM / (fontSize * STEM_RATIO);
-  const scale = Math.min(MAX_SAMPLE_WIDTH / size.width, Math.max(MIN_SAMPLE_SCALE, wanted));
-  const width = Math.max(64, Math.round(size.width * scale));
+  const scale = Math.max(MIN_SAMPLE_SCALE, wanted);
+  const width = Math.max(16, Math.min(MAX_SAMPLE_WIDTH, Math.round(area.width * scale)));
   try {
     // Rotation 0: the raster is upright, so page points map straight onto it.
-    const raster = await document.renderRaster(page, width);
-    return sampleInkColorFromRaster(raster, rect, width / size.width);
+    const raster = await document.renderRaster(page, width, area);
+    const pixelScale = raster.width / area.width;
+    return sampleInkColorFromRaster(
+      raster,
+      {
+        x: rect.x - area.x,
+        y: rect.y - area.y,
+        width: rect.width,
+        height: rect.height,
+      },
+      pixelScale,
+    );
   } catch {
     return null;
   }

@@ -30,6 +30,8 @@ export interface PageSurfaceProps {
    * re-rasterises its neighbours.
    */
   revision: number;
+  /** Called once the image for `revision` is decoded and on screen. */
+  onImageReady?(revision: number): void;
   /** Overlay content, in image-pixel coordinates. */
   children?: React.ReactNode;
   /** HTML overlay used for form widgets and in-place editors. */
@@ -37,6 +39,7 @@ export interface PageSurfaceProps {
   onPointerDown?(event: React.PointerEvent, pagePoint: PagePoint): void;
   onPointerMove?(event: React.PointerEvent, pagePoint: PagePoint): void;
   onPointerUp?(event: React.PointerEvent, pagePoint: PagePoint): void;
+  onPointerCancel?(event: React.PointerEvent, pagePoint: PagePoint): void;
   onDoubleClick?(event: React.MouseEvent, pagePoint: PagePoint): void;
 }
 
@@ -44,6 +47,10 @@ interface PageImageState {
   url: string | null;
   error: string | null;
   loading: boolean;
+}
+
+interface ImageHandle {
+  revoke(): void;
 }
 
 /**
@@ -54,18 +61,22 @@ function PageSurfaceImpl({
   placement,
   viewRotation,
   revision,
+  onImageReady,
   children,
   htmlOverlay,
   onPointerDown,
   onPointerMove,
   onPointerUp,
+  onPointerCancel,
   onDoubleClick,
 }: PageSurfaceProps) {
   const page = placement.page;
   const { ref } = page;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [image, setImage] = useState<PageImageState>({ url: null, error: null, loading: true });
-  const objectUrlRef = useRef<{ revoke: () => void } | null>(null);
+  const handleRef = useRef<ImageHandle | null>(null);
+  const onImageReadyRef = useRef(onImageReady);
+  onImageReadyRef.current = onImageReady;
 
   // The transform of the image the engine will produce for this page.
   const transform = useMemo(
@@ -80,7 +91,15 @@ function PageSurfaceImpl({
   useEffect(() => {
     let cancelled = false;
     const enginePage = pdfDocument.page(ref);
-    setImage({ url: null, error: null, loading: true });
+    // Keep the image already on screen (an older revision of this page) while
+    // the new revision is drawn in the worker. Blanking the page here is what
+    // made entering and leaving a line edit flash white on slow devices; the
+    // old pixels stay until the new, already-decoded ones can replace them.
+    setImage((current) =>
+      current.url === null
+        ? { url: null, error: null, loading: true }
+        : { url: current.url, error: null, loading: false },
+    );
     const pending = enginePage.render.image({
       viewport: { kind: "width", width: placement.renderWidth },
       rotation: viewRotation,
@@ -97,15 +116,44 @@ function PageSurfaceImpl({
           return;
         }
         const { url, revoke } = await handle.objectUrl();
-        objectUrlRef.current = { revoke };
+        if (cancelled) {
+          revoke();
+          return;
+        }
+        // Decode before publishing the new URL, so the browser swaps from the
+        // old bitmap to the new one without ever showing an empty frame.
+        const decoded = typeof Image === "undefined" ? null : new Image();
+        if (decoded !== null) {
+          decoded.src = url;
+          try {
+            await decoded.decode();
+          } catch {
+            // A browser that cannot decode() still loads the image normally.
+          }
+        }
+        if (cancelled) {
+          revoke();
+          return;
+        }
+        const previous = handleRef.current;
+        handleRef.current = { revoke };
         setImage({ url, error: null, loading: false });
+        previous?.revoke();
+        onImageReadyRef.current?.(revision);
       } catch (error) {
         if (cancelled) return;
         const name = (error as { code?: string } | null)?.code;
         if (name === "Aborted") {
-          setImage({ url: null, error: null, loading: false });
+          // A newer revision replaced this request; its own effect owns the
+          // image now. Never throw away the picture already on screen.
+          setImage((current) =>
+            current.url === null ? { url: null, error: null, loading: false } : current,
+          );
           return;
         }
+        const previous = handleRef.current;
+        handleRef.current = null;
+        previous?.revoke();
         setImage({
           url: null,
           error: (error as Error)?.message ?? "This page could not be rendered.",
@@ -116,13 +164,20 @@ function PageSurfaceImpl({
     return () => {
       cancelled = true;
       pending.abort();
-      objectUrlRef.current?.revoke();
-      objectUrlRef.current = null;
     };
     // `revision` is the page's own content counter: a new one means the engine's
     // pixels for this page are stale, so the page is drawn again. Anything that
     // did not change this page leaves the drawn image in place.
   }, [pdfDocument, ref, placement.renderWidth, viewRotation, revision]);
+
+  // Release the last object URL when the page unmounts.
+  useEffect(
+    () => () => {
+      handleRef.current?.revoke();
+      handleRef.current = null;
+    },
+    [],
+  );
 
   const toPagePoint = useCallback(
     (event: React.PointerEvent | React.MouseEvent): PagePoint => {
@@ -157,6 +212,12 @@ function PageSurfaceImpl({
     },
     [onPointerUp, toPagePoint],
   );
+  const handlePointerCancel = useCallback(
+    (event: React.PointerEvent) => {
+      if (onPointerCancel !== undefined) onPointerCancel(event, toPagePoint(event));
+    },
+    [onPointerCancel, toPagePoint],
+  );
   const handleDoubleClick = useCallback(
     (event: React.MouseEvent) => {
       if (onDoubleClick !== undefined) onDoubleClick(event, toPagePoint(event));
@@ -176,6 +237,7 @@ function PageSurfaceImpl({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         onDoubleClick={handleDoubleClick}
         role="presentation"
       >
@@ -185,7 +247,7 @@ function PageSurfaceImpl({
             src={image.url ?? undefined}
             alt={`Page ${placement.index + 1}`}
             draggable={false}
-            style={{ opacity: image.loading ? 0 : 1 }}
+            style={{ opacity: image.url === null ? 0 : 1 }}
             width={Math.round(transform.width)}
             height={Math.round(transform.height)}
           />

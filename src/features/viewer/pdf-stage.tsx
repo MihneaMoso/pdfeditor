@@ -151,11 +151,35 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
   const textEditError = state.textEdit.error;
   const textEditBusy = state.textEdit.replacing;
   const textEditCaret = state.textEdit.caret;
+  // Once a committed line leaves the editor, the page's new raster may still
+  // be drawing. Keeping the line's own text painted at its own geometry until
+  // that raster is ready closes the visible gap where the line would vanish.
+  const [ghostEdit, setGhostEdit] = useState<{
+    pageIndex: number;
+    revision: number;
+    target: TextEditTarget;
+    style: ResolvedLineStyle | null;
+    value: string;
+  } | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   /** Tracks page changes that came from the user scrolling, not navigation. */
   const navigatedPageRef = useRef(0);
   const scrollDrivenPageRef = useRef<number | null>(null);
+  /** The last page revision whose decoded image is on screen, per page. */
+  const readyRevisionsRef = useRef<Map<number, number>>(new Map());
+  /** Fingers currently down on the stage, for pinch/scroll awareness. */
+  const activeTouchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  /** True from the moment a second finger touches until every finger lifts. */
+  const multiTouchRef = useRef(false);
+  /** A touch that may still become a tap-to-edit if it never moves. */
+  const touchTapRef = useRef<{
+    pointerId: number;
+    pageIndex: number;
+    point: PagePoint;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
   const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
 
   // ---- page layout ------------------------------------------------------
@@ -315,8 +339,42 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
    * workspace, closing the session, saving.
    */
   const commitTextEdit = useCallback(async (): Promise<void> => {
-    await session.commitLineEdit();
+    const before = session.store.get().textEdit;
+    const target = before.editing;
+    if (target === null) return;
+    // Paint the committed line at its own geometry straight away, before the
+    // editor unmounts: the page's new raster is drawn in the worker after the
+    // write, and this keeps the written text visible until that raster lands.
+    const expected = (session.store.get().pageRevisions[target.pageIndex] ?? 0) + 1;
+    setGhostEdit({
+      pageIndex: target.pageIndex,
+      revision: expected,
+      target,
+      style: before.style,
+      value: before.value,
+    });
+    const committed = await session.commitLineEdit();
+    if (!committed) {
+      setGhostEdit((current) =>
+        current !== null && current.pageIndex === target.pageIndex ? null : current,
+      );
+      return;
+    }
+    const revision = session.store.get().pageRevisions[target.pageIndex] ?? expected;
+    if ((readyRevisionsRef.current.get(target.pageIndex) ?? -1) >= revision) {
+      setGhostEdit((current) =>
+        current !== null && current.pageIndex === target.pageIndex ? null : current,
+      );
+    }
   }, [session]);
+
+  const handlePageImageReady = useCallback((pageIndex: number, revision: number): void => {
+    readyRevisionsRef.current.set(pageIndex, revision);
+    setGhostEdit((current) => {
+      if (current === null || current.pageIndex !== pageIndex) return current;
+      return revision >= current.revision ? null : current;
+    });
+  }, []);
 
   // ---- annotations, loaded lazily for the overlay -----------------------
   useEffect(() => {
@@ -336,9 +394,19 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
     (event: React.PointerEvent, pageIndex: number, point: PagePoint) => {
       const tool = state.activeTool;
       if (event.button !== 0 && event.pointerType === "mouse") return;
-      (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
+      // A second finger is a pinch or a two-finger gesture, never a drag: let
+      // the browser handle it (the stage allows pinch-zoom) instead of
+      // starting a selection rectangle under the pinch.
+      if (event.pointerType === "touch") {
+        if (activeTouchesRef.current.size > 1 || multiTouchRef.current) return;
+      } else {
+        (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
+      }
 
       if (tool === "pan") {
+        // Touch panning is the browser's own scroll (the stage allows it with
+        // touch-action), so a finger never drives a manual drag.
+        if (event.pointerType === "touch") return;
         const node = scrollRef.current;
         setDrag({
           kind: "pan",
@@ -352,12 +420,37 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
       }
       if (tool === "textedit") {
         // The editor opens on the line under the pointer; no drag is needed.
+        if (event.pointerType === "touch") {
+          // Defer to the tap's end so a pinch that starts with one finger
+          // does not open an editor on whatever the first finger touched.
+          touchTapRef.current = {
+            pointerId: event.pointerId,
+            pageIndex,
+            point,
+            clientX: event.clientX,
+            clientY: event.clientY,
+          };
+          return;
+        }
         event.preventDefault();
         void beginTextEdit(pageIndex, point);
         return;
       }
       if (tool === "select") {
         setSelection(null);
+        if (event.pointerType === "touch") {
+          // On a touch screen a single finger scrolls the page (the browser
+          // owns that gesture) and a tap edits the line under it. A drag does
+          // not paint a selection rectangle over the page.
+          touchTapRef.current = {
+            pointerId: event.pointerId,
+            pageIndex,
+            point,
+            clientX: event.clientX,
+            clientY: event.clientY,
+          };
+          return;
+        }
         beginDrag(pageIndex, point, "select");
         return;
       }
@@ -410,6 +503,23 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
 
   const finishDrag = useCallback(
     async (event: React.PointerEvent, pageIndex: number, point: PagePoint) => {
+      if (event.pointerType === "touch") {
+        const tap = touchTapRef.current;
+        if (tap !== null && tap.pointerId === event.pointerId) {
+          touchTapRef.current = null;
+          const moved = Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY);
+          // A tap (not a scroll or pinch) on the page edits the line under it.
+          if (!multiTouchRef.current && moved < 8) {
+            void beginTextEdit(tap.pageIndex, tap.point);
+          }
+          return;
+        }
+        if (multiTouchRef.current || activeTouchesRef.current.size > 1) {
+          setDrag((current) => (current.kind === "none" ? current : { kind: "none" }));
+          onBusyChange?.(false);
+          return;
+        }
+      }
       const current = drag;
       setDrag({ kind: "none" });
       onBusyChange?.(false);
@@ -560,6 +670,31 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
     [beginTextEdit, drag, loadLayout, session, state.pages, state.toolStyle],
   );
 
+  /** A browser-owned scroll/pinch or a lost touch cancels whatever was dragging. */
+  const cancelPointerGesture = useCallback((): void => {
+    touchTapRef.current = null;
+    setDrag((current) => (current.kind === "none" ? current : { kind: "none" }));
+    onBusyChange?.(false);
+  }, [onBusyChange]);
+
+  const handleTouchPointerDown = useCallback(
+    (event: React.PointerEvent): void => {
+      if (event.pointerType !== "touch") return;
+      activeTouchesRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (activeTouchesRef.current.size > 1) {
+        multiTouchRef.current = true;
+        cancelPointerGesture();
+      }
+    },
+    [cancelPointerGesture],
+  );
+
+  const handleTouchPointerEnd = useCallback((event: React.PointerEvent): void => {
+    if (event.pointerType !== "touch") return;
+    activeTouchesRef.current.delete(event.pointerId);
+    if (activeTouchesRef.current.size === 0) multiTouchRef.current = false;
+  }, []);
+
   // ---- overlays ---------------------------------------------------------
   const renderOverlay = useCallback(
     (placement: PagePlacement): React.ReactNode => {
@@ -682,6 +817,17 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
         }
       }
     }
+    if (ghostEdit !== null && ghostEdit.pageIndex === placement.index) {
+      nodes.push(
+        <CommittedLineGhost
+          key="text-edit-ghost"
+          placement={placement}
+          target={ghostEdit.target}
+          style={ghostEdit.style}
+          value={ghostEdit.value}
+        />,
+      );
+    }
     if (textEdit !== null && textEdit.pageIndex === placement.index) {
       nodes.push(
         <TextLineEditor
@@ -714,10 +860,12 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
         // Only this page's image redraws when this page's content changed: the
         // session bumps one revision per page, not one for the document.
         revision={state.pageRevisions[index] ?? 0}
+        onImageReady={(revision) => handlePageImageReady(index, revision)}
         htmlOverlay={renderHtmlOverlay(placement)}
         onPointerDown={(event, point) => handlePointerDown(event, index, point)}
         onPointerMove={(event, point) => handlePointerMove(event, index, point)}
         onPointerUp={(event, point) => void finishDrag(event, index, point)}
+        onPointerCancel={() => cancelPointerGesture()}
         onDoubleClick={(event, point) => handleDoubleClick(event, index, point)}
       >
         {renderOverlay(placement)}
@@ -730,7 +878,15 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
   }, [session, state.status]);
 
   return (
-    <div className="stage" ref={scrollRef} onScroll={onScroll} data-tool={state.activeTool}>
+    <div
+      className="stage"
+      ref={scrollRef}
+      onScroll={onScroll}
+      data-tool={state.activeTool}
+      onPointerDownCapture={handleTouchPointerDown}
+      onPointerUpCapture={handleTouchPointerEnd}
+      onPointerCancelCapture={handleTouchPointerEnd}
+    >
       <div
         className="stage__pages"
         style={{ height: layout.totalHeight, width: layout.contentWidth }}
@@ -813,6 +969,12 @@ function TextLineEditor({
   onCommit,
 }: TextLineEditorProps) {
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  // The draft is local so typing rerenders only this line, not the stage; the
+  // session's silent copy is the one commit/save/close read.
+  const [draft, setDraft] = useState(value);
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
   const box = useMemo(() => pageBoxToCss(placement, target.rect), [placement, target.rect]);
 
   // CSS pixels per page point for this placement; the line's own type size is
@@ -897,7 +1059,7 @@ function TextLineEditor({
         // Enter writes the line, so a touch keyboard should offer "done"
         // rather than a return key that implies a second line.
         enterKeyHint="done"
-        value={value}
+        value={draft}
         disabled={busy}
         wrap="off"
         style={{
@@ -908,7 +1070,10 @@ function TextLineEditor({
           fontWeight: face.fontWeight,
           fontStyle: face.fontStyle,
         }}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          onChange(event.target.value);
+        }}
         onBlur={(event) => {
           // Keyboard focus moving away (e.g. Tab) also commits; pointer-driven
           // commits are handled by the document listener above.
@@ -942,6 +1107,60 @@ function TextLineEditor({
           {error}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The line just committed, painted at its own geometry while the page's new
+ * raster is drawn. It draws exactly the same text, face, size and ink as the
+ * editor did, so committing does not make the line vanish for a frame.
+ */
+function CommittedLineGhost({
+  placement,
+  target,
+  style,
+  value,
+}: {
+  placement: PagePlacement;
+  target: TextEditTarget;
+  style: ResolvedLineStyle | null;
+  value: string;
+}) {
+  const box = useMemo(() => pageBoxToCss(placement, target.rect), [placement, target.rect]);
+  const scale = placement.cssWidth / placement.page.size.width;
+  const fontPx = Math.max(9, target.fontSize * scale);
+  const face = useMemo(() => fontFaceCss(style?.fontFamily ?? "helvetica"), [style]);
+  const ink = style?.color ?? "#1a1712";
+  const metrics = useMemo(
+    () => fontBoxMetrics(face.fontFamily, face.fontWeight, face.fontStyle, fontPx),
+    [face, fontPx],
+  );
+  const fontSizeText = target.fontSize > 0 ? target.fontSize : 11;
+  const left = (target.rect.x - (style?.dxRatio ?? 0) * fontSizeText) * scale;
+  const top = target.rect.y * scale;
+  return (
+    <div
+      className="text-edit-ghost"
+      aria-hidden="true"
+      style={{
+        left: `${left}px`,
+        top: `${top}px`,
+        width: `${Math.max(24, placement.cssWidth - left)}px`,
+        height: `${metrics.lineHeight}px`,
+        transform: `rotate(${box.angle}deg)`,
+        transformOrigin: "top left",
+        pointerEvents: "none",
+        whiteSpace: "pre",
+        fontSize: `${fontPx}px`,
+        lineHeight: `${metrics.lineHeight}px`,
+        color: ink,
+        fontFamily: face.fontFamily,
+        fontWeight: face.fontWeight,
+        fontStyle: face.fontStyle,
+      }}
+    >
+      {value}
     </div>
   );
 }

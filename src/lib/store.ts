@@ -13,6 +13,13 @@ export type Listener = () => void;
 export interface Store<T> {
   get(): T;
   set(patch: Partial<T> | ((current: T) => Partial<T>)): void;
+  /**
+   * Update state without waking subscribers. For a value the component that
+   * owns the edit already renders itself (a text draft on every keystroke):
+   * the store still holds the latest value for save/close, while the rest of
+   * the app is not rerendered per character.
+   */
+  setSilent(patch: Partial<T> | ((current: T) => Partial<T>)): void;
   subscribe(listener: Listener): () => void;
 }
 
@@ -24,20 +31,27 @@ export function createStore<T extends object>(initial: T): Store<T> {
     for (const listener of [...listeners]) listener();
   };
 
+  const apply = (patch: Partial<T> | ((current: T) => Partial<T>), notify: boolean): void => {
+    const next = typeof patch === "function" ? patch(state) : patch;
+    let changed = false;
+    for (const key of Object.keys(next) as (keyof T)[]) {
+      if (!Object.is(state[key], next[key])) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+    state = { ...state, ...next };
+    if (notify) emit();
+  };
+
   return {
     get: () => state,
     set(patch) {
-      const next = typeof patch === "function" ? patch(state) : patch;
-      let changed = false;
-      for (const key of Object.keys(next) as (keyof T)[]) {
-        if (!Object.is(state[key], next[key])) {
-          changed = true;
-          break;
-        }
-      }
-      if (!changed) return;
-      state = { ...state, ...next };
-      emit();
+      apply(patch, true);
+    },
+    setSilent(patch) {
+      apply(patch, false);
     },
     subscribe(listener) {
       listeners.add(listener);

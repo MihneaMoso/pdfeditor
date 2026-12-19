@@ -130,6 +130,28 @@ async function rememberPagePixels(page) {
   });
 }
 
+/**
+ * Watch the first page image for the blank frame a redraw used to produce
+ * (a missing `src` or opacity 0 while the new raster was being drawn).
+ */
+async function watchPageImageForBlanks(page) {
+  await page.evaluate(() => {
+    const img = document.querySelector(".page__image");
+    if (!(img instanceof HTMLImageElement)) throw new Error("no page image to watch");
+    window.__e2ePageBlanked = false;
+    const check = () => {
+      if (img.style.opacity === "0" || !img.getAttribute("src")) window.__e2ePageBlanked = true;
+    };
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(img, { attributes: true, attributeFilter: ["src", "style"] });
+  });
+}
+
+async function pageImageBlanked(page) {
+  return page.evaluate(() => window.__e2ePageBlanked === true);
+}
+
 /** Compare the page as rendered now against the remembered pixels. */
 async function comparePagePixels(page) {
   return page.evaluate(() => {
@@ -534,6 +556,7 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
   if (hitBox === null) throw new Error("the search highlight is not on screen");
   const imageBefore = await page.locator(".page__image").first().getAttribute("src");
   await rememberPagePixels(page);
+  await watchPageImageForBlanks(page);
 
   // No tool switch, no dialog: a plain click on the text (default Select
   // tool) enters in-place editing, quarter-width across the highlight so the
@@ -555,6 +578,7 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
     imageBefore,
     { timeout: 45_000 },
   );
+  const imageOpen = await page.locator(".page__image").first().getAttribute("src");
 
   // The editor draws the line at its own type size, in its own font, so typing
   // does not change how the text looks. The fixture's line is 12 pt.
@@ -611,6 +635,9 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
   if (channels === undefined || channels.some((value) => value > 16)) {
     throw new Error(`the caret is ${caretColor}, not the line's ink`);
   }
+  if (await pageImageBlanked(page)) {
+    throw new Error("the page image blanked while the line editor opened");
+  }
 
   // The text sits exactly over the line's glyphs: the highlight drawn by search
   // marks the line's own box, and the editor's box must match it.
@@ -652,9 +679,12 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
         img.getAttribute("src") !== previous
       );
     },
-    imageBefore,
+    imageOpen,
     { timeout: 45_000 },
   );
+  if (await pageImageBlanked(page)) {
+    throw new Error("the page image blanked while the line was committed");
+  }
   const fidelity = await comparePagePixels(page);
   if (fidelity.mean > 8 || fidelity.farRatio > 0.02) {
     throw new Error(
@@ -888,7 +918,80 @@ journey("edit and save on the phone layout", async (page) => {
   if (shape.tabs !== 6) throw new Error(`${shape.tabs} sections on the phone, expected 6`);
   if (!shape.fits || shape.pageWidth > 390) throw new Error("the phone layout overflows sideways");
   if (shape.smallTargets > 0) throw new Error(`${shape.smallTargets} touch targets below 44 px`);
-  step("phone layout", "fitted page, 14 tools, 6 sections, 44 px targets");
+  const touchAction = await page
+    .locator(".page__canvas")
+    .first()
+    .evaluate((canvas) => getComputedStyle(canvas).touchAction);
+  if (!touchAction.includes("pinch-zoom")) {
+    throw new Error(`the phone page blocks pinch zoom: touch-action is ${touchAction}`);
+  }
+  step("phone layout", "fitted page, 14 tools, 6 sections, 44 px targets, pinch enabled");
+
+  // One finger dragging with Select does not paint the yellow selection
+  // rectangle over the page; the browser owns scroll and pinch.
+  const touchCanvas = page.locator(".page__canvas").first();
+  const touchBox = await touchCanvas.boundingBox();
+  if (touchBox === null) throw new Error("the phone page is not on screen");
+  await page.evaluate(
+    ({ x, y }) => {
+      const canvas = document.querySelector(".page__canvas");
+      canvas.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 51,
+          pointerType: "touch",
+          isPrimary: true,
+          clientX: x,
+          clientY: y,
+          button: 0,
+          buttons: 1,
+        }),
+      );
+    },
+    { x: touchBox.x + touchBox.width * 0.5, y: touchBox.y + 90 },
+  );
+  await page.evaluate(
+    ({ x, y }) => {
+      const canvas = document.querySelector(".page__canvas");
+      canvas.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 51,
+          pointerType: "touch",
+          isPrimary: true,
+          clientX: x,
+          clientY: y,
+          button: 0,
+          buttons: 1,
+        }),
+      );
+    },
+    { x: touchBox.x + touchBox.width * 0.2, y: touchBox.y + 160 },
+  );
+  await page.waitForTimeout(80);
+  const dragRects = await page.locator(".overlay-drag").count();
+  await page.evaluate(
+    ({ x, y }) => {
+      const canvas = document.querySelector(".page__canvas");
+      canvas.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 51,
+          pointerType: "touch",
+          isPrimary: true,
+          clientX: x,
+          clientY: y,
+          button: 0,
+          buttons: 0,
+        }),
+      );
+    },
+    { x: touchBox.x + touchBox.width * 0.2, y: touchBox.y + 160 },
+  );
+  if (dragRects > 0) throw new Error("a touch drag painted a selection rectangle");
 
   // Search floats over the page instead of covering it: the point of searching
   // is to see what was found, and where.
@@ -910,18 +1013,57 @@ journey("edit and save on the phone layout", async (page) => {
   const hitBox = await hit.boundingBox();
   if (hitBox === null) throw new Error("the search highlight is not on screen");
   // A finger, not a mouse: the phone layout drives touch input.
+  const phoneImageBefore = await page.locator(".page__image").first().getAttribute("src");
+  await watchPageImageForBlanks(page);
   await page.touchscreen.tap(hitBox.x + hitBox.width * 0.25, hitBox.y + hitBox.height / 2);
   const editor = page.getByRole("textbox", { name: /Edit text on page/ });
   await editor.waitFor({ timeout: 30_000 });
   const look = await editor.evaluate((element) => {
     const style = getComputedStyle(element);
-    return { size: parseFloat(style.fontSize), family: style.fontFamily };
+    return { size: parseFloat(style.fontSize), family: style.fontFamily, color: style.color };
   });
   if (!/helvetica/i.test(look.family)) throw new Error(`the phone editor uses ${look.family}`);
   if (look.size < 8) throw new Error(`the phone editor draws ${look.size}px text`);
+  const inkChannels = /rgb\((\d+), (\d+), (\d+)\)/.exec(look.color)?.slice(1).map(Number);
+  if (inkChannels === undefined || inkChannels.some((value) => value > 16)) {
+    throw new Error(`the phone editor draws invisible ${look.color} text`);
+  }
+  if (await pageImageBlanked(page)) {
+    throw new Error("the phone page blanked while the line editor opened");
+  }
+  await page.waitForFunction(
+    (previous) => {
+      const img = document.querySelector(".page__image");
+      return (
+        img instanceof HTMLImageElement &&
+        img.complete &&
+        img.naturalWidth > 0 &&
+        img.getAttribute("src") !== previous
+      );
+    },
+    phoneImageBefore,
+    { timeout: 45_000 },
+  );
+  const phoneImageOpen = await page.locator(".page__image").first().getAttribute("src");
   await editor.fill("Edited with a finger");
   await editor.press("Escape");
   await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
+  await page.waitForFunction(
+    (previous) => {
+      const img = document.querySelector(".page__image");
+      return (
+        img instanceof HTMLImageElement &&
+        img.complete &&
+        img.naturalWidth > 0 &&
+        img.getAttribute("src") !== previous
+      );
+    },
+    phoneImageOpen,
+    { timeout: 45_000 },
+  );
+  if (await pageImageBlanked(page)) {
+    throw new Error("the phone page blanked while the line was committed");
+  }
 
   // Saving from the phone: the primary button saves in the browser, and the
   // destinations are the same three, named the same way.
