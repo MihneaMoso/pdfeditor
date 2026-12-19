@@ -547,28 +547,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The save sheet, over the top bar's Save button. */
-.mobile__sheet--overlay {
-  inset: auto var(--space-2) auto auto;
-  width: min(320px, calc(100vw - 2 * var(--space-2)));
-  top: calc(56px + env(safe-area-inset-top));
-  max-height: 70dvh;
-  border-radius: var(--radius-lg);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-/* Search floats instead of covering: the page stays visible and touchable. */
-.mobile__sheet--float {
-  position: absolute;
-  inset: auto 0 0 0;
-  z-index: 30;
-  max-height: 52dvh;
-}
-
 /* A modal sheet, so the page behind is inert and Escape closes it. */
 .mobile__sheet {
   position: fixed;
   inset: auto 0 0 0;
+  /* Above the page, tools and section bar even when it is rendered inside the
+     top bar: without an explicit level a fixed sheet is painted in DOM order
+     and the document stage sits over it. */
+  z-index: var(--z-dialog);
   width: 100%;
   max-width: none;
   max-height: 72dvh;
@@ -586,6 +572,25 @@
 
 .mobile__sheet::backdrop {
   background: rgb(0 0 0 / 0.4);
+}
+
+/* The save sheet as an overlay under the top bar, when a layout wants that
+   placement instead of the bottom sheet. */
+.mobile__sheet--overlay {
+  inset: auto var(--space-2) auto auto;
+  width: min(320px, calc(100vw - 2 * var(--space-2)));
+  top: calc(56px + env(safe-area-inset-top));
+  max-height: 70dvh;
+  border-radius: var(--radius-lg);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Search floats instead of covering: the page stays visible and touchable. */
+.mobile__sheet--float {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: var(--z-panel);
+  max-height: 52dvh;
 }
 
 .mobile__sheet-grabber {

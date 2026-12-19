@@ -1109,6 +1109,17 @@ journey("edit and save on the phone layout", async (page) => {
   await destinations.waitFor({ timeout: 30_000 });
   await destinations.getByRole("menuitem", { name: /Save in this browser/ }).waitFor();
   await destinations.getByRole("menuitem", { name: /Download a copy/ }).waitFor();
+  // It must be painted above the document stage and tools, not merely exist
+  // in the DOM below them.
+  const sheetOnTop = await destinations.evaluate((sheet) => {
+    const rect = sheet.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      rect.left + rect.width / 2,
+      rect.top + Math.min(80, rect.height / 2),
+    );
+    return hit !== null && sheet.contains(hit);
+  });
+  if (!sheetOnTop) throw new Error("the phone save sheet opens behind the page");
   const disk = destinations.getByRole("menuitem", { name: /Save over/ });
   if (await disk.isEnabled()) throw new Error("save-over-disk offered without a writable handle");
   await page.keyboard.press("Escape");
