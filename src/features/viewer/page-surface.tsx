@@ -229,7 +229,11 @@ function PageSurfaceImpl({
     <div
       className="page"
       data-page-index={placement.index}
-      style={{ width: placement.cssWidth, height: placement.cssHeight }}
+      style={{
+        top: placement.top,
+        width: placement.cssWidth,
+        height: placement.cssHeight,
+      }}
     >
       <div
         ref={containerRef}

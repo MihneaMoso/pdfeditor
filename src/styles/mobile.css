@@ -324,14 +324,8 @@
   touch-action: none;
 }
 
-.mobile__stage .pages {
-  padding: var(--space-2);
-}
-
-.mobile__stage .page {
-  margin-bottom: var(--space-3);
-}
-
+/* Pages are absolutely placed by the virtualised layout, so they are centred
+   by their own width rather than by the ancestor's flex alignment. */
 .mobile__stage .page__image {
   /* Let the browser scale the page smoothly while a pinch is in flight. */
   image-rendering: auto;

@@ -129,7 +129,12 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
   const document = session.document;
   const [layout, setLayout] = useState<PageLayout>(() => layoutPages([], state.scale, 1));
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const [scrollTop, setScrollTop] = useState(0);
+  const [range, setRange] = useState({ first: 0, last: -1 });
+  const rangeRef = useRef(range);
+  const layoutRef = useRef(layout);
+  const viewportRef = useRef(viewport);
+  layoutRef.current = layout;
+  viewportRef.current = viewport;
   const [drag, setDrag] = useState<DragState>({ kind: "none" });
   const [texts, setTexts] = useState<Map<string, PageText>>(new Map());
   const [selection, setSelection] = useState<{
@@ -204,7 +209,9 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
     }
   }, [session, viewport.width, viewport.height, layout.placements.length]);
 
-  // Follow the active search result.
+  // Follow the active search result. Jump straight there: an animated scroll
+  // across a long document mounts and unmounts pages the whole way and makes
+  // the result feel late.
   useEffect(() => {
     const { matches, activeIndex } = state.search;
     if (matches.length === 0) return;
@@ -214,7 +221,7 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
     if (node === null) return;
     const target = offsetForPage(layout, match.pageIndex);
     if (target < node.scrollTop || target > node.scrollTop + node.clientHeight * 0.4) {
-      node.scrollTo({ top: target, behavior: "smooth" });
+      node.scrollTo({ top: target, behavior: "auto" });
     }
   }, [state.search, layout]);
 
@@ -233,21 +240,40 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
     node.scrollTo({ top: offsetForPage(layout, state.currentPage), behavior: "auto" });
   }, [state.currentPage, layout]);
 
-  const range = useMemo(
-    () => visibleRange(layout, scrollTop, viewport.height || 800, 2),
-    [layout, scrollTop, viewport.height],
-  );
+  const OVERSCAN_PAGES = 2;
+
+  /**
+   * Mounted pages change only when a page boundary crosses the viewport, not
+   * on every pixel of scroll: ordinary scrolling inside the same range never
+   * re-renders the stage at all.
+   */
+  const syncRange = useCallback((scrollTop: number): void => {
+    const next = visibleRange(
+      layoutRef.current,
+      scrollTop,
+      viewportRef.current.height || 800,
+      OVERSCAN_PAGES,
+    );
+    if (next.first === rangeRef.current.first && next.last === rangeRef.current.last) return;
+    rangeRef.current = next;
+    setRange(next);
+  }, []);
+
+  useEffect(() => {
+    const node = scrollRef.current;
+    syncRange(node?.scrollTop ?? 0);
+  }, [layout, viewport.height, syncRange]);
 
   const onScroll = useCallback(() => {
     const node = scrollRef.current;
     if (node === null) return;
-    setScrollTop(node.scrollTop);
-    const index = pageAtOffset(layout, node.scrollTop);
-    if (index !== state.currentPage) {
+    syncRange(node.scrollTop);
+    const index = pageAtOffset(layoutRef.current, node.scrollTop);
+    if (index !== session.store.get().currentPage) {
       scrollDrivenPageRef.current = index;
       session.setCurrentPage(index);
     }
-  }, [layout, session, state.currentPage]);
+  }, [session, syncRange]);
 
   // ---- text layouts, loaded once per page and page revision ---------------
   // A write (a replacement, a redaction) changes a page's text geometry, so the

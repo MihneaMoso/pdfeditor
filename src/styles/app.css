@@ -287,7 +287,6 @@
   height: 100%;
   overflow: auto;
   padding: var(--space-4);
-  scroll-behavior: smooth;
 }
 
 .stage[data-tool="pan"] {
@@ -311,17 +310,18 @@
 }
 
 .stage__pages {
+  /* Pages are positioned at their own offsets from page-layout.ts, so mounting
+     or unmounting an off-screen page never moves the pages still on screen and
+     the scrollable height stays the full document height. */
   position: relative;
   margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-4);
 }
 
 .page {
-  position: relative;
-  flex: 0 0 auto;
+  position: absolute;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
   background: #fff;
   box-shadow: var(--shadow-md);
   border-radius: 2px;

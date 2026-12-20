@@ -98,6 +98,19 @@ describe("page layout", () => {
     expect(range.last).toBeLessThan(3);
   });
 
+  it("counts overscan in pages on both sides of the viewport", () => {
+    const many = Array.from({ length: 10 }, (_, index) => page(index, 200, 400));
+    const layout = layoutPages(many, 1, 1);
+    // At the top, page 0 is visible and two following pages are pre-mounted.
+    expect(visibleRange(layout, 0, 100, 2)).toEqual({ first: 0, last: 2 });
+    // In the middle, two pages above and below the sole visible page mount.
+    const middle = layout.placements[5].top + 10;
+    expect(visibleRange(layout, middle, 100, 2)).toEqual({ first: 3, last: 7 });
+    // At the bottom, the last two pages above the final page stay mounted.
+    const bottom = layout.totalHeight - 100;
+    expect(visibleRange(layout, bottom, 100, 2)).toEqual({ first: 7, last: 9 });
+  });
+
   it("scales placement sizes with the zoom level", () => {
     const layout = layoutPages(pages, 2, 1);
     expect(layout.placements[0].cssWidth).toBe(400);

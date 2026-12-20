@@ -58,9 +58,13 @@ async function installDownloadCapture(page) {
     const original = URL.createObjectURL.bind(URL);
     window.__e2eDownload = undefined;
     URL.createObjectURL = (blob) => {
-      void blob.arrayBuffer().then((buffer) => {
-        window.__e2eDownload = new Uint8Array(buffer);
-      });
+      // Page renders also use object URLs (WebP images); a test waiting for an
+      // exported PDF must only be woken by a PDF blob, not by a raster.
+      if (blob.type === "application/pdf") {
+        void blob.arrayBuffer().then((buffer) => {
+          window.__e2eDownload = new Uint8Array(buffer);
+        });
+      }
       return original(blob);
     };
   });
@@ -220,8 +224,109 @@ journey("navigate a document and page by number", async (page) => {
   await page.getByText("/ 6").waitFor({ timeout: 30_000 });
   await page.getByRole("textbox", { name: "Page number" }).fill("4");
   await page.getByRole("textbox", { name: "Page number" }).press("Enter");
-  await page.locator('.page[data-page-index="3"]').waitFor({ timeout: 30_000 });
+  const landed = page.locator('.page[data-page-index="3"]');
+  await landed.waitFor({ timeout: 30_000 });
+  const visible = await landed.evaluate((element) => {
+    const stage = element.closest(".stage");
+    if (!(stage instanceof HTMLElement)) return false;
+    const pageBox = element.getBoundingClientRect();
+    const stageBox = stage.getBoundingClientRect();
+    return pageBox.bottom > stageBox.top && pageBox.top < stageBox.bottom;
+  });
+  if (!visible) throw new Error("page 4 is mounted but not in the stage viewport");
   step("navigate pages by number", "landed on page 4");
+});
+
+journey("scroll a long document to its last page", async (page) => {
+  await openFixture(page, "large");
+  await page.getByText("/ 150").waitFor({ timeout: 30_000 });
+
+  const scrollToEnd = async (label) => {
+    await page.evaluate(() => {
+      const stage = document.querySelector(".stage");
+      if (!(stage instanceof HTMLElement)) throw new Error("the stage is missing");
+      stage.scrollTop = stage.scrollHeight;
+    });
+    await page.waitForFunction(
+      () => {
+        const stage = document.querySelector(".stage");
+        const last = document.querySelector('.page[data-page-index="149"] .page__image');
+        if (!(stage instanceof HTMLElement) || !(last instanceof HTMLImageElement)) return false;
+        return last.complete && last.naturalWidth > 0 && last.style.opacity !== "0";
+      },
+      undefined,
+      { timeout: 45_000 },
+    );
+    const view = await page.evaluate(() => {
+      const stage = document.querySelector(".stage");
+      if (!(stage instanceof HTMLElement)) throw new Error("the stage is missing");
+      const last = document.querySelector('.page[data-page-index="149"]');
+      if (!(last instanceof HTMLElement)) throw new Error("the last page is not mounted");
+      const stageBox = stage.getBoundingClientRect();
+      const pageBox = last.getBoundingClientRect();
+      return {
+        visible: pageBox.bottom > stageBox.top && pageBox.top < stageBox.bottom,
+        mounted: document.querySelectorAll(".page").length,
+      };
+    });
+    if (!view.visible) throw new Error(`the last page is off screen on ${label}`);
+    if (view.mounted > 8) {
+      throw new Error(
+        `virtualisation mounted ${view.mounted} pages on ${label}, expected a small window`,
+      );
+    }
+    return view.mounted;
+  };
+
+  const desktopMounted = await scrollToEnd("desktop");
+
+  // The same layout drives the phone shell: fitting the width must not change
+  // page placement or let the last page go missing.
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.waitForFunction(() => document.querySelector(".mobile .stage") !== null, undefined, {
+    timeout: 30_000,
+  });
+  await page.waitForTimeout(300);
+  const phoneMounted = await scrollToEnd("the phone");
+
+  // Scrolling back to the middle keeps pages at their own offsets: a mounted
+  // page intersects the viewport there and is fully painted.
+  await page.evaluate(() => {
+    const stage = document.querySelector(".stage");
+    if (stage instanceof HTMLElement)
+      stage.scrollTop = (stage.scrollHeight - stage.clientHeight) / 2;
+  });
+  await page.waitForFunction(
+    () => {
+      const stage = document.querySelector(".stage");
+      if (!(stage instanceof HTMLElement)) return false;
+      const stageBox = stage.getBoundingClientRect();
+      let best = null;
+      let bestOverlap = 0;
+      for (const candidate of document.querySelectorAll(".page")) {
+        const rect = candidate.getBoundingClientRect();
+        const overlap = Math.min(rect.bottom, stageBox.bottom) - Math.max(rect.top, stageBox.top);
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          best = candidate;
+        }
+      }
+      if (best === null || bestOverlap < 40) return false;
+      const img = best.querySelector(".page__image");
+      return (
+        img instanceof HTMLImageElement &&
+        img.complete &&
+        img.naturalWidth > 0 &&
+        img.style.opacity !== "0"
+      );
+    },
+    undefined,
+    { timeout: 45_000 },
+  );
+  step(
+    "long document scroll",
+    `last page visible on desktop (${desktopMounted} mounted) and phone (${phoneMounted} mounted)`,
+  );
 });
 
 journey("search the document and jump to a match", async (page) => {
@@ -1122,7 +1227,31 @@ journey("edit and save on the phone layout", async (page) => {
   if (!sheetOnTop) throw new Error("the phone save sheet opens behind the page");
   const disk = destinations.getByRole("menuitem", { name: /Save over/ });
   if (await disk.isEnabled()) throw new Error("save-over-disk offered without a writable handle");
-  await page.keyboard.press("Escape");
+  // A real tap on the download item: the sheet must stay open through
+  // pointerdown, run the download, and close itself rather than passing the
+  // pointerup/click through to the section bar (whose Organize tab sits behind
+  // the sheet at the bottom of the screen).
+  const download = destinations.getByRole("menuitem", { name: /Download a copy/ });
+  const downloadBox = await download.boundingBox();
+  if (downloadBox === null) throw new Error("the phone download option is not on screen");
+  await page.evaluate(() => {
+    window.__e2eDownload = undefined;
+  });
+  await page.touchscreen.tap(
+    downloadBox.x + downloadBox.width / 2,
+    downloadBox.y + downloadBox.height / 2,
+  );
+  await page.waitForFunction(() => window.__e2eDownload !== undefined, undefined, {
+    timeout: 30_000,
+  });
+  const downloaded = await readCapturedBytes(page);
+  if (String.fromCharCode(...downloaded.slice(0, 5)) !== "%PDF-") {
+    throw new Error("the phone download did not produce PDF bytes");
+  }
+  await destinations.waitFor({ state: "detached", timeout: 10_000 });
+  if ((await page.getByRole("dialog", { name: /Organize/i }).count()) > 0) {
+    throw new Error("tapping download opened the Organize panel behind the sheet");
+  }
 
   // Reopen it from the library on the phone: the edit is in the document.
   await page.goto(baseUrl);

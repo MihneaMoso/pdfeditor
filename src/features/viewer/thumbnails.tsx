@@ -3,10 +3,12 @@
  *
  * Rendered from the engine's dedicated thumbnail viewport, which is cheap by
  * construction: one image per page, 512 px on the long side, drawn in the
- * worker.
+ * worker. A page's thumbnail is only requested once its tile is near the
+ * visible part of the panel, so opening a 150-page document does not queue 150
+ * worker renders and image decodes before the first page can be read.
  */
 
-import { memo, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import type { PdfDocument } from "../../pdf/engine/pdf-engine-adapter.ts";
 import type { PdfPageInfo } from "../../pdf/engine/types.ts";
@@ -17,11 +19,13 @@ interface ThumbnailProps {
   page: PdfPageInfo;
   active: boolean;
   selected: boolean;
-  onClick(): void;
-  draggable?: boolean;
-  onDragStart?: () => void;
-  onDragOver?: (event: React.DragEvent) => void;
-  onDrop?: () => void;
+  over: boolean;
+  draggable: boolean;
+  onActivate(index: number): void;
+  onDragStart(index: number): void;
+  onDragOver(index: number): void;
+  onDragLeave(): void;
+  onDrop(index: number): void;
 }
 
 function ThumbnailImpl({
@@ -29,16 +33,44 @@ function ThumbnailImpl({
   page,
   active,
   selected,
-  onClick,
+  over,
   draggable,
+  onActivate,
   onDragStart,
   onDragOver,
+  onDragLeave,
   onDrop,
 }: ThumbnailProps) {
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const [nearby, setNearby] = useState(false);
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Only a tile close to the visible part of its scroll container asks the
+  // engine to draw it.
   useEffect(() => {
+    if (nearby) return;
+    const node = buttonRef.current;
+    if (node === null) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setNearby(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNearby(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "240px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [nearby]);
+
+  useEffect(() => {
+    if (!nearby) return;
     let cancelled = false;
     let revoke: (() => void) | null = null;
     void (async () => {
@@ -50,11 +82,15 @@ function ThumbnailImpl({
           rotation: page.rotation as 0 | 90 | 180 | 270,
         });
         if (cancelled) {
-          const { revoke: r } = await handle.objectUrl();
-          r();
+          const { revoke: release } = await handle.objectUrl();
+          release();
           return;
         }
         const result = await handle.objectUrl();
+        if (cancelled) {
+          result.revoke();
+          return;
+        }
         revoke = result.revoke;
         setUrl(result.url);
       } catch {
@@ -65,31 +101,43 @@ function ThumbnailImpl({
       cancelled = true;
       revoke?.();
     };
-  }, [pdfDocument, page.ref, page.rotation]);
+  }, [pdfDocument, page.ref, page.rotation, nearby]);
 
   return (
-    <button
-      type="button"
-      className={`thumb${active ? " is-active" : ""}${selected ? " is-selected" : ""}`}
-      onClick={onClick}
-      draggable={draggable === true}
-      onDragStart={onDragStart}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
-      title={page.label ?? `Page ${page.index + 1}`}
+    <div
+      className={`thumb-strip__item${over ? " is-over" : ""}`}
+      onDragOver={(event) => {
+        if (!draggable) return;
+        event.preventDefault();
+        onDragOver(page.index);
+      }}
+      onDragLeave={onDragLeave}
+      onDrop={() => onDrop(page.index)}
     >
-      <span className="thumb__frame">
-        {error !== null ? (
-          <span className="thumb__error">{error}</span>
-        ) : url === null ? (
-          <span className="thumb__skeleton" />
-        ) : (
-          <img src={url} alt="" draggable={false} />
-        )}
-      </span>
-      <span className="thumb__label">{page.label ?? page.index + 1}</span>
-      {page.rotation !== 0 ? <span className="thumb__rotation">{page.rotation}°</span> : null}
-    </button>
+      <button
+        ref={buttonRef}
+        type="button"
+        className={`thumb${active ? " is-active" : ""}${selected ? " is-selected" : ""}`}
+        onClick={() => onActivate(page.index)}
+        draggable={draggable}
+        onDragStart={() => onDragStart(page.index)}
+        title={page.label ?? `Page ${page.index + 1}`}
+      >
+        <span className="thumb__frame">
+          {!nearby ? (
+            <span className="thumb__skeleton" />
+          ) : error !== null ? (
+            <span className="thumb__error">{error}</span>
+          ) : url === null ? (
+            <span className="thumb__skeleton" />
+          ) : (
+            <img src={url} alt="" draggable={false} decoding="async" />
+          )}
+        </span>
+        <span className="thumb__label">{page.label ?? page.index + 1}</span>
+        {page.rotation !== 0 ? <span className="thumb__rotation">{page.rotation}°</span> : null}
+      </button>
+    </div>
   );
 }
 
@@ -115,45 +163,83 @@ export function ThumbnailStrip({
   draggable = false,
   onReorder,
 }: ThumbnailStripProps) {
-  const state = useStore(session.store, (value) => value);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const pages = useStore(session.store, (value) => value.pages);
+  const currentPage = useStore(session.store, (value) => value.currentPage);
+  const dragIndexRef = useRef<number | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
 
-  if (state.pages.length === 0) {
+  // Item callbacks are stable, so scrolling the document only rerenders the
+  // two thumbnails whose active highlight changed, not every page in the panel.
+  const behaviorRef = useRef({
+    selectionMode,
+    selected,
+    onToggleSelect,
+    onOpenPage,
+    draggable,
+    onReorder,
+  });
+  behaviorRef.current = {
+    selectionMode,
+    selected,
+    onToggleSelect,
+    onOpenPage,
+    draggable,
+    onReorder,
+  };
+
+  const activate = useCallback((index: number) => {
+    const current = behaviorRef.current;
+    if (current.selectionMode && current.onToggleSelect !== undefined) {
+      current.onToggleSelect(index);
+    } else {
+      current.onOpenPage(index);
+    }
+  }, []);
+
+  const beginDrag = useCallback((index: number) => {
+    if (!behaviorRef.current.draggable) return;
+    dragIndexRef.current = index;
+  }, []);
+
+  const dragOver = useCallback((index: number) => {
+    setOverIndex((current) => (current === index ? current : index));
+  }, []);
+
+  const dragLeave = useCallback(() => {
+    setOverIndex((current) => (current === null ? current : null));
+  }, []);
+
+  const drop = useCallback((index: number) => {
+    const current = behaviorRef.current;
+    const from = dragIndexRef.current;
+    dragIndexRef.current = null;
+    setOverIndex(null);
+    if (current.draggable && from !== null && from !== index) {
+      current.onReorder?.(from, index);
+    }
+  }, []);
+
+  if (pages.length === 0) {
     return <p className="panel__empty">No pages to show.</p>;
   }
 
   return (
     <div className="thumb-strip">
-      {state.pages.map((page) => (
-        <div
+      {pages.map((page) => (
+        <Thumbnail
           key={page.index}
-          className={`thumb-strip__item${overIndex === page.index ? " is-over" : ""}`}
-          onDragOver={(event) => {
-            if (!draggable) return;
-            event.preventDefault();
-            setOverIndex(page.index);
-          }}
-          onDragLeave={() => setOverIndex(null)}
-          onDrop={() => {
-            setOverIndex(null);
-            if (dragIndex !== null && dragIndex !== page.index) onReorder?.(dragIndex, page.index);
-            setDragIndex(null);
-          }}
-        >
-          <Thumbnail
-            document={session.document}
-            page={page}
-            active={page.index === state.currentPage}
-            selected={selected?.has(page.index) ?? false}
-            draggable={draggable}
-            onDragStart={() => setDragIndex(page.index)}
-            onClick={() => {
-              if (selectionMode && onToggleSelect !== undefined) onToggleSelect(page.index);
-              else onOpenPage(page.index);
-            }}
-          />
-        </div>
+          document={session.document}
+          page={page}
+          active={page.index === currentPage}
+          selected={selected?.has(page.index) ?? false}
+          over={overIndex === page.index}
+          draggable={draggable}
+          onActivate={activate}
+          onDragStart={beginDrag}
+          onDragOver={dragOver}
+          onDragLeave={dragLeave}
+          onDrop={drop}
+        />
       ))}
     </div>
   );

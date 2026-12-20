@@ -52,34 +52,45 @@ export function layoutPages(
   return { placements, totalHeight: Math.max(0, top - PAGE_GAP), contentWidth };
 }
 
-/** The pages whose boxes intersect the viewport, plus `overscan` on each side. */
+/**
+ * The pages within the viewport, plus up to `overscan` pages on each side.
+ *
+ * Overscan is counted in pages, not pixels: a neighbouring page is mounted and
+ * rasterised while it is still off screen, so scrolling into it shows the page
+ * rather than a skeleton. Tall pages are therefore pre-rendered as reliably as
+ * short ones.
+ */
 export function visibleRange(
   layout: PageLayout,
   scrollTop: number,
   viewportHeight: number,
   overscan = 2,
 ): { first: number; last: number } {
-  if (layout.placements.length === 0) return { first: 0, last: -1 };
-  const from = scrollTop - PAGE_GAP * overscan;
-  const to = scrollTop + viewportHeight + PAGE_GAP * overscan;
+  const placements = layout.placements;
+  if (placements.length === 0) return { first: 0, last: -1 };
 
-  let first = 0;
-  let last = layout.placements.length - 1;
-  for (let i = 0; i < layout.placements.length; i++) {
-    const placement = layout.placements[i];
-    if (placement.top + placement.cssHeight >= from) {
-      first = i;
+  const viewTop = Math.max(0, scrollTop);
+  const viewBottom = viewTop + Math.max(0, viewportHeight);
+
+  let firstVisible = placements.findIndex(
+    (placement) => placement.top + placement.cssHeight >= viewTop,
+  );
+  if (firstVisible === -1) firstVisible = placements.length - 1;
+
+  let lastVisible = -1;
+  for (let i = placements.length - 1; i >= firstVisible; i--) {
+    if (placements[i].top <= viewBottom) {
+      lastVisible = i;
       break;
     }
   }
-  for (let i = layout.placements.length - 1; i >= first; i--) {
-    const placement = layout.placements[i];
-    if (placement.top <= to) {
-      last = i;
-      break;
-    }
-  }
-  return { first, last };
+  if (lastVisible === -1) lastVisible = firstVisible;
+
+  const margin = Math.max(0, Math.floor(overscan));
+  return {
+    first: Math.max(0, firstVisible - margin),
+    last: Math.min(placements.length - 1, lastVisible + margin),
+  };
 }
 
 /** The index of the page that owns a scroll offset. */

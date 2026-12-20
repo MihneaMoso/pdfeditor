@@ -208,7 +208,15 @@ function SaveButton({
       if (event.key === "Escape") onOpen(false);
     };
     const onPointerDown = (event: PointerEvent): void => {
-      if (sheetRef.current?.contains(event.target as Node) === true) return;
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      // The sheet's ref is attached below; without it this check would always
+      // fail, closing the sheet on the first tap of a button inside it and
+      // letting the rest of the tap land on whatever sits behind.
+      if (sheetRef.current?.contains(target) === true) return;
+      // The trigger toggles the sheet itself; let its click handler do that
+      // instead of closing on pointerdown and reopening on the click.
+      if (target instanceof Element && target.closest(".mobile__save-more") !== null) return;
       onOpen(false);
     };
     document.addEventListener("keydown", onKeyDown);
@@ -243,6 +251,7 @@ function SaveButton({
       </button>
       {open ? (
         <div
+          ref={sheetRef}
           className="mobile__sheet mobile__sheet--sheetless"
           role="dialog"
           aria-label="Save options"
