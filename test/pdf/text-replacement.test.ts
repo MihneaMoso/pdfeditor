@@ -188,4 +188,70 @@ describe("replacing existing text", () => {
     expect(text).toContain("Jane Doe-Replaced");
     await doc.close();
   }, 120_000);
+
+  it("writes Romanian diacritics as real glyphs, not missing-glyph boxes", async () => {
+    const romanian = "România: Școală cu ș și ț, ă â î";
+    const doc = await openFixture("simple");
+    // The configured engine has a Unicode fallback covering these characters,
+    // rather than promising a replacement that PDFium would draw as boxes.
+    const resolved = await doc.engineDocument.fonts.resolve({
+      runs: [{ text: romanian, fontFamily: "helvetica" }],
+    });
+    expect(resolved.missingCharacters).toEqual([]);
+
+    const replacement = await replaceLine(doc, "Jane Doe", romanian);
+    const bytes = await doc.download({ mode: "rewrite" });
+
+    const report = await verifyTextReplacementsOutput(bytes, [replacement]);
+    expect(report.checks.filter((check) => !check.ok)).toEqual([]);
+    expect(report.ok).toBe(true);
+
+    const reopened = await openBytes(bytes, "romanian.pdf");
+    try {
+      const pages = await reopened.listPages();
+      const text = (await reopened.page(pages[0].ref).text.get()).text;
+      expect(text).toContain(romanian);
+      const { matches } = await reopened.search({ text: "Școală cu ș și ț" });
+      expect(matches.length).toBe(1);
+      // The flattened appearance embeds the fallback font subset, so the
+      // glyphs survive in any PDF reader without the app's font registered.
+      const fonts = await reopened.listFonts();
+      expect(
+        fonts.some((font) => font.source === "document" && /open sans/i.test(font.familyName)),
+      ).toBe(true);
+    } finally {
+      await reopened.close();
+      await doc.close();
+    }
+
+    // A missing-glyph box renders the same for every unsupported character;
+    // the two Romanian letters must draw visibly different glyph pixels.
+    async function renderChar(char: string) {
+      const probe = await openFixture("simple");
+      try {
+        const replacementInfo = await replaceLine(probe, "Jane Doe", char);
+        const page = (await probe.listPages())[0];
+        const area = {
+          x: Math.max(0, replacementInfo.rect.x - 4),
+          y: Math.max(0, replacementInfo.rect.y - 4),
+          width: replacementInfo.rect.width + 24,
+          height: replacementInfo.rect.height + 8,
+        };
+        return await probe.renderRaster(page.ref, Math.round(area.width * 3), area);
+      } finally {
+        await probe.close();
+      }
+    }
+    const sComma = await renderChar("ș");
+    const tComma = await renderChar("ț");
+    expect(sComma.width).toBe(tComma.width);
+    expect(sComma.height).toBe(tComma.height);
+    const a = new Uint8Array(sComma.data);
+    const b = new Uint8Array(tComma.data);
+    let differing = 0;
+    for (let index = 0; index < a.length; index += 4) {
+      if (Math.abs((a[index] ?? 0) - (b[index] ?? 0)) > 16) differing++;
+    }
+    expect(differing).toBeGreaterThan(10);
+  }, 120_000);
 });

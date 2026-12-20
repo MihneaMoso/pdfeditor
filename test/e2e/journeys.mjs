@@ -854,6 +854,49 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
   );
 });
 
+journey("edit existing text with Romanian diacritics and keep the glyphs", async (page) => {
+  await openFixture(page, "simple");
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Jane Doe");
+  await page.getByRole("button", { name: "Find" }).click();
+  const hit = page.locator(".overlay-hit").first();
+  await hit.waitFor({ timeout: 30_000 });
+  await hit.scrollIntoViewIfNeeded();
+  const hitBox = await hit.boundingBox();
+  if (hitBox === null) throw new Error("the line to edit is not on screen");
+  await page.mouse.click(hitBox.x + hitBox.width * 0.25, hitBox.y + hitBox.height / 2);
+  const editor = page.getByRole("textbox", { name: /Edit text on page/ });
+  await editor.waitFor({ timeout: 30_000 });
+  const romanian = "România: Școală cu ș și ț, ă â î";
+  await editor.fill(romanian);
+  await editor.press("Escape");
+  await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
+
+  const bytes = await exportAndCapture(page);
+  await mkdir(outDir, { recursive: true });
+  await writeFile(resolve(outDir, "e2e-romanian.pdf"), bytes);
+
+  await page.goto(baseUrl);
+  await page.getByRole("heading", { name: /open a pdf/i }).waitFor({ timeout: 30_000 });
+  await page.setInputFiles("[data-e2e-open]", resolve(outDir, "e2e-romanian.pdf"));
+  await page.waitForFunction(
+    () => {
+      const img = document.querySelector(".page__image");
+      return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
+    },
+    undefined,
+    { timeout: 45_000 },
+  );
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("searchbox", { name: "Find in document" }).fill("Școală cu ș și ț");
+  await page.getByRole("button", { name: "Find" }).click();
+  await page.getByText(/1 match/).waitFor({ timeout: 30_000 });
+  step(
+    "Romanian text edit",
+    `ș, ț and accented vowels survived export and reopen (${bytes.byteLength} bytes)`,
+  );
+});
+
 journey("delete a line of text and keep it gone", async (page) => {
   await openFixture(page, "simple");
   await page.getByRole("button", { name: "Search" }).click();

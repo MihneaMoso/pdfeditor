@@ -6,8 +6,59 @@
  * document is opened, and the whole module is loaded lazily from the UI.
  */
 
-import { localEngine, type LocalEngine, type LocalEngineRecipeOptions } from "@embedpdf/engine";
+import {
+  localEngine,
+  type LocalEngine,
+  type LocalEngineRecipeOptions,
+  type RecipeFontSpec,
+} from "@embedpdf/engine";
+import {
+  OPEN_SANS_BOLD,
+  OPEN_SANS_BOLD_ITALIC,
+  OPEN_SANS_ITALIC,
+  OPEN_SANS_REGULAR,
+} from "./fonts/open-sans-data.ts";
 import { PdfError } from "./errors.ts";
+
+/**
+ * The engine's own standard faces cover only Latin-1, and its built-in
+ * fallbacks cover Hebrew and Arabic only. Any text containing a character
+ * outside those (Romanian `ș`/`ț`, Polish `ł`, Czech `č`, …) would otherwise be
+ * drawn as a missing-glyph box by a replacement. Open Sans covers Latin
+ * Extended-A, Cyrillic and Greek; each weight/style is registered so fallback
+ * glyphs match the line they replace. The font is bundled inline (OFL, see
+ * `fonts/OpenSans-OFL.txt`) so the editor stays offline and self-contained.
+ */
+const UNICODE_FALLBACK_FONTS: readonly RecipeFontSpec[] = [
+  {
+    key: "open-sans-regular",
+    familyName: "Open Sans",
+    weight: 400,
+    italic: false,
+    url: OPEN_SANS_REGULAR,
+  },
+  {
+    key: "open-sans-bold",
+    familyName: "Open Sans",
+    weight: 700,
+    italic: false,
+    url: OPEN_SANS_BOLD,
+  },
+  {
+    key: "open-sans-italic",
+    familyName: "Open Sans",
+    weight: 400,
+    italic: true,
+    url: OPEN_SANS_ITALIC,
+  },
+  {
+    key: "open-sans-bold-italic",
+    familyName: "Open Sans",
+    weight: 700,
+    italic: true,
+    url: OPEN_SANS_BOLD_ITALIC,
+  },
+];
 
 export interface CreateEngineOptions {
   /**
@@ -46,7 +97,10 @@ function engineKey(options: CreateEngineOptions | undefined): string {
 export function resolveEngine(options: CreateEngineOptions | undefined): LocalEngine {
   const key = engineKey(options);
   if (cachedEngine !== null && key === cachedKey) return cachedEngine;
-  const localOptions: LocalEngineRecipeOptions = { ...(options?.engineOptions ?? {}) };
+  const localOptions: LocalEngineRecipeOptions = {
+    ...(options?.engineOptions ?? {}),
+    fallbackFonts: [...UNICODE_FALLBACK_FONTS, ...(options?.engineOptions?.fallbackFonts ?? [])],
+  };
   if (options?.forceWasm === true) localOptions.runtime = { prefer: "wasm" };
   cachedEngine = localEngine(localOptions);
   cachedKey = key;

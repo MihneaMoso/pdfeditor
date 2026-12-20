@@ -133,12 +133,13 @@ const chrome = await editor.evaluate((element) => {
     box?.boxShadow,
   ];
 });
-if (
-  chrome.some(
-    (value) =>
-      value !== undefined && value !== "rgba(0, 0, 0, 0)" && value !== "0px" && value !== "none",
-  )
-) {
+const invisible = (value) =>
+  value === undefined ||
+  value === "0px" ||
+  value === "none" ||
+  value === "transparent" ||
+  /^rgba\(\d+, \d+, \d+, 0\)$/.test(value);
+if (chrome.some((value) => !invisible(value))) {
   throw new Error(`the editor draws chrome over the text: ${chrome.join(", ")}`);
 }
 await editor.fill("Deployed and edited in place");
