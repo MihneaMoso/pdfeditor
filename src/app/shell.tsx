@@ -8,10 +8,9 @@ import { pickImageFile } from "../lib/download.ts";
 import { useKeyboardShortcuts, useMediaQuery } from "../lib/hooks.ts";
 import { useStore } from "../lib/store.ts";
 import type { DocumentSession } from "../features/documents/session.ts";
-import type { PanelId } from "../features/documents/workspace.ts";
+import type { Workspace } from "../features/documents/workspace.ts";
 import { ICONS } from "../components/ui/icons.tsx";
 import { DocumentTabs } from "../features/documents/document-tabs.tsx";
-import type { Workspace } from "../features/documents/workspace.ts";
 import { scaleToPercent } from "../features/viewer/zoom.ts";
 import { Button, IconButton } from "../components/ui/controls.tsx";
 import { PdfError } from "../pdf/engine/errors.ts";
@@ -20,6 +19,7 @@ import { Toolbar } from "../features/annotations/toolbar.tsx";
 import { Navigation } from "../features/viewer/navigation.tsx";
 import {
   DocumentOverlays,
+  PANEL_SECTIONS,
   PanelBody,
   SaveDestinations,
   UndoRedo,
@@ -508,24 +508,11 @@ function DocumentWorkspace({
     };
   }, [session]);
 
-  const panels: Array<{
-    id: PanelId;
-    label: string;
-    icon: keyof typeof ICONS;
-  }> = [
-    { id: "pages", label: "Pages", icon: "pages" },
-    { id: "organize", label: "Organize", icon: "organize" },
-    { id: "annotations", label: "Annotations", icon: "annotate" },
-    { id: "forms", label: "Forms", icon: "form" },
-    { id: "search", label: "Search", icon: "search" },
-    { id: "redaction", label: "Redact", icon: "redact" },
-  ];
-
   return (
     <>
       <aside className={`panel${workspaceState.panelsOpen ? "" : " is-collapsed"}`}>
         <nav className="panel__menu" aria-label="Panels">
-          {panels.map((panel) => (
+          {PANEL_SECTIONS.map((panel) => (
             <button
               key={panel.id}
               type="button"

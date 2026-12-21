@@ -1,8 +1,8 @@
 /**
  * A single form field rendered over its widget on the page.
  *
- * Used both on the page overlay and in the forms panel, so a field behaves the
- * same wherever the user meets it.
+ * The field-value helpers are shared with the forms panel, so both places read
+ * and write a field's value in the same shape.
  */
 
 import type { FormField, PageBox } from "../../pdf/engine/types.ts";
@@ -31,9 +31,18 @@ export function fieldOptions(field: FormField): Array<{ value: string; label: st
       const value = widget.exportValue;
       if (typeof value === "string" && value !== "" && !seen.has(value)) seen.set(value, value);
     }
+    if (seen.size === 0) seen.set("Yes", "Yes");
     return [...seen].map(([value, label]) => ({ value, label }));
   }
   return [];
+}
+
+/** The write shape the engine expects for a combobox or listbox choice. */
+export function choiceFieldValue(
+  field: FormField,
+  value: string,
+): { value: string } | { selectedValues: string[] } {
+  return field.kind === "combobox" ? { value } : { selectedValues: value === "" ? [] : [value] };
 }
 
 export function fieldChecked(field: FormField): boolean {
@@ -61,7 +70,7 @@ export function FormWidget({ field, scale, rect, onValue }: FormWidgetProps) {
         className="widget widget--text"
         style={style}
         aria-label={label}
-        value={String(field.value ?? "")}
+        value={fieldValueText(field)}
         onChange={(event) => onValue({ value: event.target.value })}
       />
     );
@@ -73,7 +82,7 @@ export function FormWidget({ field, scale, rect, onValue }: FormWidgetProps) {
         className="widget widget--checkbox"
         style={style}
         aria-label={label}
-        checked={field.checked === true}
+        checked={fieldChecked(field)}
         onChange={(event) => onValue({ checked: event.target.checked })}
       />
     );
@@ -92,24 +101,15 @@ export function FormWidget({ field, scale, rect, onValue }: FormWidgetProps) {
     );
   }
   if (field.kind === "combobox" || field.kind === "listbox") {
-    const options = field.options ?? [];
-    const current =
-      field.kind === "combobox"
-        ? String(field.value ?? "")
-        : String(field.selectedValues?.[0] ?? "");
+    const options = fieldOptions(field);
+    const current = fieldValueText(field);
     return (
       <select
         className="widget widget--choice"
         style={style}
         aria-label={label}
         value={current}
-        onChange={(event) =>
-          onValue(
-            field.kind === "combobox"
-              ? { value: event.target.value }
-              : { selectedValues: event.target.value === "" ? [] : [event.target.value] },
-          )
-        }
+        onChange={(event) => onValue(choiceFieldValue(field, event.target.value))}
       >
         <option value="" />
         {options.map((option) => (

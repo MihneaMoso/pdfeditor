@@ -39,21 +39,30 @@ export function Dialog({
   variant = "dialog",
 }: DialogProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const restoreRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
+  // Focus moves into the dialog once on mount and returns to the opener only
+  // when the dialog unmounts. Inline onClose callbacks must not retrigger this.
   useEffect(() => {
-    restoreRef.current = document.activeElement as HTMLElement | null;
+    const restore = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
     panel?.querySelector<HTMLElement>("[data-autofocus]")?.focus() ??
       panel?.querySelector<HTMLElement>("button, [href], input, select, textarea")?.focus();
+    return () => {
+      restore?.focus?.();
+    };
+  }, []);
 
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape" && !persistent) {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
+      const panel = panelRef.current;
       const focusable = panel?.querySelectorAll<HTMLElement>(
         'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
       );
@@ -72,9 +81,8 @@ export function Dialog({
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("keydown", onKeyDown, true);
-      restoreRef.current?.focus?.();
     };
-  }, [onClose, persistent]);
+  }, [persistent]);
 
   return (
     <div className="dialog-backdrop" onPointerDown={() => !persistent && onClose()}>

@@ -410,7 +410,7 @@ function MobileDocument({
                 type="button"
                 className={`mobile__tab${openPanel === section.id ? " is-active" : ""}`}
                 aria-pressed={openPanel === section.id}
-                onClick={() => workspace.openPanel(section.id as never)}
+                onClick={() => workspace.openPanel(section.id)}
               >
                 <Icon size={22} />
                 <span>{section.label}</span>

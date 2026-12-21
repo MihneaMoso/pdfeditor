@@ -271,21 +271,41 @@ export class EmbedPdfDocument implements PdfDocument {
       // asking for the next batch until the document has been exhausted.
       const pagesPromise = this.handle.pages.list();
       const found = [];
-      let slice = await this.handle.search.query(query);
+      // Snippets improve the result list, but need permission to copy page
+      // text. If the engine refuses that, fall back to a search without them
+      // so matches remain usable.
+      let withSnippets = true;
+      let slice;
+      try {
+        slice = await this.handle.search.query({ ...query, snippets: true });
+      } catch {
+        withSnippets = false;
+        slice = await this.handle.search.query(query);
+      }
       found.push(...(slice.matches ?? []));
       let guard = 0;
       while (slice.nextCursor !== null && guard < 10_000) {
-        slice = await this.handle.search.query({ ...query, cursor: slice.nextCursor });
+        slice = await this.handle.search.query({
+          ...query,
+          ...(withSnippets ? { snippets: true } : {}),
+          cursor: slice.nextCursor,
+        });
         found.push(...(slice.matches ?? []));
         guard++;
       }
       const pages = await pagesPromise;
-      const matches: PdfSearchMatch[] = found.map((match) => ({
-        page: match.page,
-        pageIndex: pages.pages.findIndex((page) => pageRefsEqual(page.ref, match.page)),
-        segments: match.segments ?? [],
-        text: "",
-      }));
+      const matches: PdfSearchMatch[] = found.map((match) => {
+        const snippet =
+          match.snippet === undefined
+            ? ""
+            : `${match.snippet.before}${match.snippet.match}${match.snippet.after}`;
+        return {
+          page: match.page,
+          pageIndex: pages.pages.findIndex((page) => pageRefsEqual(page.ref, match.page)),
+          segments: match.segments ?? [],
+          text: snippet.trim(),
+        };
+      });
       return { matches };
     } catch (error) {
       throw normalizeError(error);

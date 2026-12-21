@@ -56,6 +56,8 @@ export function createWorkspace(): Workspace {
   const active = (): DocumentSession | null =>
     store.get().sessions.find((session) => session.store.get().id === store.get().activeId) ?? null;
 
+  const subscriptions = new Map<DocumentSession, () => void>();
+
   return {
     store,
     active,
@@ -90,15 +92,19 @@ export function createWorkspace(): Workspace {
         openPanel: state.openPanel ?? "pages",
         panelsOpen: true,
       });
-      session.store.subscribe(() => {
-        const current = store.get();
-        const live = current.sessions.find(
-          (item) => item.store.get().id === session.store.get().id,
-        );
-        if (live === undefined) return;
-        // Keep the tab list's dirty flags fresh.
-        if (live !== session) store.set({ sessions: [...current.sessions] });
-      });
+      subscriptions.get(session)?.();
+      subscriptions.set(
+        session,
+        session.store.subscribe(() => {
+          const current = store.get();
+          const live = current.sessions.find(
+            (item) => item.store.get().id === session.store.get().id,
+          );
+          if (live === undefined) return;
+          // Keep the tab list's dirty flags fresh.
+          if (live !== session) store.set({ sessions: [...current.sessions] });
+        }),
+      );
     },
 
     activate(id) {
@@ -132,6 +138,8 @@ export function createWorkspace(): Workspace {
           ? (remaining[remaining.length - 1]?.store.get().id ?? null)
           : store.get().activeId;
       store.set({ sessions: remaining, activeId: nextActive });
+      subscriptions.get(target)?.();
+      subscriptions.delete(target);
     },
 
     toggleShortcuts(show) {

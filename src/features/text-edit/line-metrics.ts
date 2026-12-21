@@ -63,29 +63,17 @@ export const FALLBACK_METRICS = {
   dyTopRatio: -0.115,
 } as const;
 
-const cache = new Map<string, LineMeasurement>();
-
-const cacheKey = (request: MeasureRequest): string =>
-  [
-    request.fontSize,
-    request.width.toFixed(2),
-    request.fontNames.join(","),
-    request.text.replace(/\s+/g, " ").trim(),
-  ].join("|");
-
 /** Each probe band is this many type sizes tall, so bands cannot overlap. */
 const PROBE_LINE_HEIGHT = 2.6;
 const PROBE_INSET = 40;
 
 /**
  * Measure every candidate font against this line, or `null` when the probe
- * could not run. Results are cached by text, size, observed width and
- * candidate list, so only the first edit of a given line pays for it.
+ * could not run. Callers memoise results for their own document and line;
+ * keeping no module-global cache here avoids reusing a measurement across
+ * documents whose bytes and embedded fonts differ.
  */
 export async function measureLine(request: MeasureRequest): Promise<LineMeasurement | null> {
-  const key = cacheKey(request);
-  const cached = cache.get(key);
-  if (cached !== undefined) return cached;
   if (request.fontNames.length === 0) return null;
 
   const size = request.fontSize > 0 ? request.fontSize : 11;
@@ -187,7 +175,6 @@ export async function measureLine(request: MeasureRequest): Promise<LineMeasurem
       }
     }
     const measurement: LineMeasurement = { fontSize: size, fonts, best, fit };
-    cache.set(key, measurement);
     return measurement;
   } catch {
     return null;

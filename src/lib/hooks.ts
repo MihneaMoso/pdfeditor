@@ -74,11 +74,15 @@ export function useScrollOffset<T extends HTMLElement>(): {
 
   const ref = useCallback(
     (node: T | null) => {
+      const previous = nodeRef.current;
+      if (previous !== null && previous !== node) {
+        previous.removeEventListener("scroll", schedule);
+      }
       nodeRef.current = node;
       if (node === null) return;
       setOffset(node.scrollTop);
       setViewport(node.clientHeight);
-      node.addEventListener("scroll", schedule, { passive: true });
+      if (previous !== node) node.addEventListener("scroll", schedule, { passive: true });
     },
     [schedule],
   );
@@ -88,6 +92,7 @@ export function useScrollOffset<T extends HTMLElement>(): {
       if (frame.current !== null) cancelAnimationFrame(frame.current);
       const node = nodeRef.current;
       node?.removeEventListener("scroll", schedule);
+      nodeRef.current = null;
     },
     [schedule],
   );

@@ -335,7 +335,12 @@ journey("search the document and jump to a match", async (page) => {
   await page.getByRole("searchbox", { name: "Find in document" }).fill("Chapter 3");
   await page.getByRole("button", { name: "Find" }).click();
   await page.getByText(/1 match/).waitFor({ timeout: 30_000 });
-  await page.getByRole("button", { name: /^Page 3/ }).click();
+  const result = page.getByRole("button", { name: /^Page 3/ });
+  await result.waitFor({ timeout: 30_000 });
+  if (!(await result.innerText()).includes("Chapter 3")) {
+    throw new Error("the search result is missing its snippet");
+  }
+  await result.click();
   await page.locator(".overlay-hit").first().waitFor({ timeout: 30_000 });
   step("search and highlight", "one match, highlighted");
 });
@@ -551,7 +556,12 @@ journey("ask for a password, refuse a wrong one, then unlock", async (page) => {
   await page.getByRole("dialog", { name: /password protected/i }).waitFor({ timeout: 30_000 });
   await page.getByRole("button", { name: "Unlock" }).click();
   await page.getByRole("alert").waitFor({ timeout: 30_000 });
-  await page.locator('input[type="password"]').fill("secret-fixture");
+  const password = page.locator('input[type="password"]');
+  await password.click();
+  await password.pressSequentially("secret-fixture");
+  if (!(await password.evaluate((element) => element === document.activeElement))) {
+    throw new Error("the password field lost focus while typing");
+  }
   await page.getByRole("button", { name: "Unlock" }).click();
   await page.locator(".page__image").first().waitFor({ timeout: 30_000 });
   await page.waitForFunction(

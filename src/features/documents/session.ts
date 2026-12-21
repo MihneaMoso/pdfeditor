@@ -71,6 +71,9 @@ const TEXT_EDITING_REWRITE_REASON =
 /** How many fonts a line measurement tries before giving up on a closer match. */
 const TEXT_FONT_CANDIDATE_LIMIT = 12;
 
+/** How many measured line styles a session keeps before evicting the oldest. */
+const STYLE_CACHE_LIMIT = 128;
+
 /** Whether two page boxes share any area. */
 const boxesOverlap = (a: PageBox, b: PageBox): boolean =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
@@ -782,6 +785,15 @@ export function createSession(options: SessionOptions): DocumentSession {
    * the measured look.
    */
   const styleCache = new Map<string, ResolvedLineStyle>();
+  const rememberStyle = (key: string, style: ResolvedLineStyle): void => {
+    styleCache.delete(key);
+    styleCache.set(key, style);
+    while (styleCache.size > STYLE_CACHE_LIMIT) {
+      const oldest = styleCache.keys().next().value;
+      if (oldest === undefined) break;
+      styleCache.delete(oldest);
+    }
+  };
   const styleCacheKey = (target: TextEditTarget): string => {
     const page = state().pages[target.pageIndex];
     return [
@@ -803,8 +815,12 @@ export function createSession(options: SessionOptions): DocumentSession {
     if (page === undefined) {
       return { style: FALLBACK_LINE_STYLE, candidates: [...FONT_FAMILIES] };
     }
-    const cached = styleCache.get(styleCacheKey(target));
-    if (cached !== undefined) return { style: cached, candidates: [] };
+    const key = styleCacheKey(target);
+    const cached = styleCache.get(key);
+    if (cached !== undefined) {
+      rememberStyle(key, cached);
+      return { style: cached, candidates: [] };
+    }
     let candidates = state().fontCandidates;
     if (candidates === null) {
       candidates = await textFontCandidates(document);
@@ -812,91 +828,95 @@ export function createSession(options: SessionOptions): DocumentSession {
     }
     const style = await resolveLineStyle(document, page, target, candidates);
     // Measuring is the expensive part of opening a line, so the answer is kept
-    // for the next time the same line is edited.
-    styleCache.set(styleCacheKey(target), style);
+    // for the next time the same line is edited, up to a bounded number of
+    // entries so a long editing session cannot retain every line forever.
+    rememberStyle(key, style);
     return { style, candidates };
   };
 
-  const commitLineEdit = async (): Promise<boolean> => {
+  // The commit currently in flight. A concurrent caller awaits this same
+  // promise so it receives the real result instead of polling a timeout.
+  let commitInFlight: Promise<boolean> | null = null;
+
+  const commitLineEdit = (): Promise<boolean> => {
+    if (commitInFlight !== null) return commitInFlight;
     const editing = state().textEdit.editing;
-    // Nothing open, or a write already in flight: the second caller waits for
-    // the first one's result rather than writing the same line twice.
-    if (editing === null) return false;
-    if (state().textEdit.replacing) {
-      for (let spin = 0; spin < 200 && state().textEdit.replacing; spin++) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
+    if (editing === null) return Promise.resolve(false);
+    const commit = (async (): Promise<boolean> => {
+      const page = state().pages[editing.pageIndex];
+      if (page === undefined) {
+        store.set({
+          textEdit: { ...state().textEdit, editing: null, style: null, error: "The page is gone." },
+        });
+        return false;
       }
-      return state().textEdit.error === null;
-    }
-    const page = state().pages[editing.pageIndex];
-    if (page === undefined) {
-      store.set({
-        textEdit: { ...state().textEdit, editing: null, style: null, error: "The page is gone." },
-      });
-      return false;
-    }
-    const newText = state().textEdit.value;
-    // The style falls back rather than skipping the write: the original glyphs
-    // are already gone, so an unwritten line would be lost entirely.
-    const style = state().textEdit.style ?? FALLBACK_LINE_STYLE;
-    store.set({ textEdit: { ...state().textEdit, replacing: true, error: null } });
-    try {
-      // An emptied line writes nothing back — its glyphs are already gone, so
-      // the line is deleted rather than left half drawn.
-      if (newText.trim() !== "") {
-        await flattenLineText(document, page, editing, newText, style);
-        // Read the page back before claiming success: if the engine did not
-        // write the text, the edit did not happen.
-        if (!(await pageHoldsText(document, page, newText))) {
-          throw new PdfError("save-failed", "the edited line did not survive the write");
+      const newText = state().textEdit.value;
+      // The style falls back rather than skipping the write: the original glyphs
+      // are already gone, so an unwritten line would be lost entirely.
+      const style = state().textEdit.style ?? FALLBACK_LINE_STYLE;
+      store.set({ textEdit: { ...state().textEdit, replacing: true, error: null } });
+      try {
+        // An emptied line writes nothing back — its glyphs are already gone, so
+        // the line is deleted rather than left half drawn.
+        if (newText.trim() !== "") {
+          await flattenLineText(document, page, editing, newText, style);
+          // Read the page back before claiming success: if the engine did not
+          // write the text, the edit did not happen.
+          if (!(await pageHoldsText(document, page, newText))) {
+            throw new PdfError("save-failed", "the edited line did not survive the write");
+          }
         }
+        const replacement: TextReplacement = {
+          pageIndex: editing.pageIndex,
+          rect: editing.rect,
+          oldText: editing.text,
+          newText,
+        };
+        // Editing the same line again supersedes the earlier replacement: only
+        // the last write is in the document, so only that one can be verified
+        // against the exported bytes.
+        const earlier = state().textEdit.replacements.filter(
+          (entry) =>
+            !(entry.pageIndex === editing.pageIndex && boxesOverlap(entry.rect, editing.rect)),
+        );
+        store.set({
+          dirty: true,
+          selectedAnnotation: null,
+          textEdit: {
+            ...state().textEdit,
+            replacing: false,
+            error: null,
+            editing: null,
+            style: null,
+            value: "",
+            last: replacement,
+            replacements: [...earlier, replacement],
+            verification: null,
+          },
+        });
+        syncHistory();
+        bumpPages([editing.pageIndex]);
+        await syncRedactionMarks();
+        return true;
+      } catch (error) {
+        const normalized = fail(error, true);
+        // The line stays open on failure: the glyphs are already gone from the
+        // page, so closing the editor would lose the typed text with nothing
+        // written in its place.
+        store.set({
+          textEdit: {
+            ...state().textEdit,
+            replacing: false,
+            error: `The line could not be written: ${normalized.message}`,
+          },
+        });
+        return false;
       }
-      const replacement: TextReplacement = {
-        pageIndex: editing.pageIndex,
-        rect: editing.rect,
-        oldText: editing.text,
-        newText,
-      };
-      // Editing the same line again supersedes the earlier replacement: only
-      // the last write is in the document, so only that one can be verified
-      // against the exported bytes.
-      const earlier = state().textEdit.replacements.filter(
-        (entry) =>
-          !(entry.pageIndex === editing.pageIndex && boxesOverlap(entry.rect, editing.rect)),
-      );
-      store.set({
-        dirty: true,
-        selectedAnnotation: null,
-        textEdit: {
-          ...state().textEdit,
-          replacing: false,
-          error: null,
-          editing: null,
-          style: null,
-          value: "",
-          last: replacement,
-          replacements: [...earlier, replacement],
-          verification: null,
-        },
-      });
-      syncHistory();
-      bumpPages([editing.pageIndex]);
-      await syncRedactionMarks();
-      return true;
-    } catch (error) {
-      const normalized = fail(error, true);
-      // The line stays open on failure: the glyphs are already gone from the
-      // page, so closing the editor would lose the typed text with nothing
-      // written in its place.
-      store.set({
-        textEdit: {
-          ...state().textEdit,
-          replacing: false,
-          error: `The line could not be written: ${normalized.message}`,
-        },
-      });
-      return false;
-    }
+    })();
+    commitInFlight = commit.finally(() => {
+      commitInFlight = null;
+    });
+    return commitInFlight;
   };
 
   /**
@@ -1378,7 +1398,7 @@ export function createSession(options: SessionOptions): DocumentSession {
         }
         store.set({
           redaction: { ...state().redaction, marks: [] },
-          dirty: marks.length > 0,
+          dirty: state().dirty || marks.length > 0,
         });
         syncHistory();
       } catch (error) {
@@ -1655,6 +1675,7 @@ export function createSession(options: SessionOptions): DocumentSession {
       // its original glyphs are already gone, so leaving the edit open would
       // silently delete the line.
       await commitLineEdit();
+      styleCache.clear();
       closed = true;
       unsubscribeMutation?.();
       unsubscribeMutation = null;

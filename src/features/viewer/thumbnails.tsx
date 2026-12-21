@@ -17,6 +17,8 @@ import { useStore } from "../../lib/store.ts";
 interface ThumbnailProps {
   document: PdfDocument;
   page: PdfPageInfo;
+  /** Changes whenever the page's content, annotations or form values change. */
+  revision: number;
   active: boolean;
   selected: boolean;
   over: boolean;
@@ -31,6 +33,7 @@ interface ThumbnailProps {
 function ThumbnailImpl({
   document: pdfDocument,
   page,
+  revision,
   active,
   selected,
   over,
@@ -73,6 +76,8 @@ function ThumbnailImpl({
     if (!nearby) return;
     let cancelled = false;
     let revoke: (() => void) | null = null;
+    setError(null);
+    setUrl(null);
     void (async () => {
       try {
         const handle = await pdfDocument.page(page.ref).render.image({
@@ -101,7 +106,7 @@ function ThumbnailImpl({
       cancelled = true;
       revoke?.();
     };
-  }, [pdfDocument, page.ref, page.rotation, nearby]);
+  }, [pdfDocument, page.ref, page.rotation, revision, nearby]);
 
   return (
     <div
@@ -164,6 +169,7 @@ export function ThumbnailStrip({
   onReorder,
 }: ThumbnailStripProps) {
   const pages = useStore(session.store, (value) => value.pages);
+  const pageRevisions = useStore(session.store, (value) => value.pageRevisions);
   const currentPage = useStore(session.store, (value) => value.currentPage);
   const dragIndexRef = useRef<number | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
@@ -230,6 +236,7 @@ export function ThumbnailStrip({
           key={page.index}
           document={session.document}
           page={page}
+          revision={pageRevisions[page.index] ?? 0}
           active={page.index === currentPage}
           selected={selected?.has(page.index) ?? false}
           over={overIndex === page.index}

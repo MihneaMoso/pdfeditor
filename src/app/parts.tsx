@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { openBytes, openFile } from "../features/documents/file-open.ts";
 import { filesFromDrop } from "../features/documents/file-open.ts";
 import type { DocumentSession } from "../features/documents/session.ts";
-import type { Workspace } from "../features/documents/workspace.ts";
+import type { PanelId, Workspace } from "../features/documents/workspace.ts";
 import {
   deleteFromLibrary,
   listLibrary,
@@ -110,7 +110,14 @@ export function useDocumentOpening(workspace: Workspace): DocumentOpening {
 
   const openFromLibrary = useCallback(
     async (id: string) => {
-      const entry = await readFromLibrary(id);
+      let entry: Awaited<ReturnType<typeof readFromLibrary>>;
+      try {
+        entry = await readFromLibrary(id);
+      } catch (error) {
+        workspace.setError({ message: (error as Error).message, code: null });
+        await refreshLibrary();
+        return;
+      }
       if (entry === null) {
         await refreshLibrary();
         return;
@@ -131,10 +138,14 @@ export function useDocumentOpening(workspace: Workspace): DocumentOpening {
 
   const removeFromLibrary = useCallback(
     async (id: string) => {
-      await deleteFromLibrary(id);
+      try {
+        await deleteFromLibrary(id);
+      } catch (error) {
+        workspace.setError({ message: (error as Error).message, code: null });
+      }
       await refreshLibrary();
     },
-    [refreshLibrary],
+    [refreshLibrary, workspace],
   );
 
   const openSample = useCallback(async () => {
@@ -514,7 +525,7 @@ function PasswordDialog({ workspace, session, layout = "dialog" }: PasswordDialo
 /* ------------------------------------------------------------------ */
 
 export interface PanelSection {
-  id: string;
+  id: PanelId;
   label: string;
   icon: keyof typeof ICONS;
 }

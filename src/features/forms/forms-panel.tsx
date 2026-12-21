@@ -11,6 +11,7 @@ import { useEffect } from "react";
 import { useStore } from "../../lib/store.ts";
 import type { DocumentSession } from "../documents/session.ts";
 import { Badge, Button } from "../../components/ui/controls.tsx";
+import { choiceFieldValue, fieldChecked, fieldOptions, fieldValueText } from "./form-widget.tsx";
 
 const KIND_LABELS: Record<string, string> = {
   text: "Text",
@@ -25,19 +26,6 @@ const KIND_LABELS: Record<string, string> = {
 
 export interface FormsPanelProps {
   session: DocumentSession;
-}
-
-/** A radio group's choices come from its widgets' export values. */
-function radioOptions(field: {
-  widgets?: Array<{ exportValue?: string | null; checked?: boolean }>;
-}): Array<{ value: string; label: string }> {
-  const seen = new Map<string, string>();
-  for (const widget of field.widgets ?? []) {
-    const value = widget.exportValue;
-    if (typeof value === "string" && value !== "" && !seen.has(value)) seen.set(value, value);
-  }
-  if (seen.size === 0) seen.set("Yes", "Yes");
-  return [...seen].map(([value, label]) => ({ value, label }));
 }
 
 export function FormsPanel({ session }: FormsPanelProps) {
@@ -89,7 +77,7 @@ export function FormsPanel({ session }: FormsPanelProps) {
               <input
                 className="input"
                 aria-label={field.alternateName ?? field.name}
-                value={String(field.value ?? "")}
+                value={fieldValueText(field)}
                 readOnly={field.readOnly === true}
                 onChange={(event) =>
                   void session.setFormValue(field.ref, { value: event.target.value })
@@ -100,32 +88,28 @@ export function FormsPanel({ session }: FormsPanelProps) {
               <label className="forms__checkbox">
                 <input
                   type="checkbox"
-                  checked={field.checked === true}
+                  checked={fieldChecked(field)}
                   disabled={field.readOnly === true}
                   aria-label={field.alternateName ?? field.name}
                   onChange={(event) =>
                     void session.setFormValue(field.ref, { checked: event.target.checked })
                   }
                 />
-                <span>{field.checked === true ? "Checked" : "Unchecked"}</span>
+                <span>{fieldChecked(field) ? "Checked" : "Unchecked"}</span>
               </label>
             ) : null}
             {field.kind === "combobox" || field.kind === "listbox" ? (
               <select
                 className="select"
                 aria-label={field.alternateName ?? field.name}
-                value={
-                  field.kind === "combobox"
-                    ? String(field.value ?? "")
-                    : String(field.selectedValues?.[0] ?? "")
-                }
+                value={fieldValueText(field)}
                 disabled={field.readOnly === true}
                 onChange={(event) =>
-                  void session.setFormValue(field.ref, { value: event.target.value })
+                  void session.setFormValue(field.ref, choiceFieldValue(field, event.target.value))
                 }
               >
                 <option value="" />
-                {(field.options ?? []).map((option) => (
+                {fieldOptions(field).map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}
                   </option>
@@ -138,7 +122,7 @@ export function FormsPanel({ session }: FormsPanelProps) {
                 role="group"
                 aria-label={field.alternateName ?? field.name}
               >
-                {radioOptions(field).map((option) => (
+                {fieldOptions(field).map((option) => (
                   <label key={option.value} className="forms__radio">
                     <input
                       type="radio"
@@ -150,9 +134,7 @@ export function FormsPanel({ session }: FormsPanelProps) {
                     <span>{option.label}</span>
                   </label>
                 ))}
-                {String(field.value ?? "Off") === "Off" ? (
-                  <span className="forms__none">Not selected</span>
-                ) : null}
+                {!fieldChecked(field) ? <span className="forms__none">Not selected</span> : null}
               </div>
             ) : null}
             {field.kind === "pushbutton" ||

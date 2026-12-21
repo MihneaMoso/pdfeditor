@@ -39,8 +39,17 @@ export function PageOrganizer({ session, onGoToPage, compact = false }: PageOrga
     return indexes.map((index) => pages[index]?.ref ?? []).map((value) => value as never);
   }, [pages, selected, state.currentPage]);
 
-  const rotate = (rotation: number): void => {
-    void session.rotatePages(targetRefs(), rotation);
+  const rotate = (delta: number): void => {
+    const indexes = [...selected].sort((a, b) => a - b);
+    if (indexes.length === 0 && pages.length > 0) indexes.push(state.currentPage);
+    void (async () => {
+      for (const index of indexes) {
+        const page = pages[index];
+        if (page === undefined) continue;
+        const rotation = (((page.rotation + delta) % 360) + 360) % 360;
+        await session.rotatePages([page.ref], rotation);
+      }
+    })();
   };
 
   const insertAnother = async (): Promise<void> => {
@@ -60,18 +69,8 @@ export function PageOrganizer({ session, onGoToPage, compact = false }: PageOrga
             : `${selected.size} of ${pages.length} selected`}
         </span>
         <div className="organizer__actions">
-          <IconButton
-            icon="rotate"
-            label="Rotate left"
-            size={16}
-            onClick={() => rotate((pages[state.currentPage]?.rotation ?? 0) + 270)}
-          />
-          <IconButton
-            icon="rotate"
-            label="Rotate right"
-            size={16}
-            onClick={() => rotate((pages[state.currentPage]?.rotation ?? 0) + 90)}
-          />
+          <IconButton icon="rotate" label="Rotate left" size={16} onClick={() => rotate(-90)} />
+          <IconButton icon="rotate" label="Rotate right" size={16} onClick={() => rotate(90)} />
           <IconButton
             icon="copy"
             label="Duplicate pages"

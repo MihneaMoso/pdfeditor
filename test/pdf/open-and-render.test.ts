@@ -115,13 +115,14 @@ describe("text", () => {
     expect(text).toContain("Jane Doe");
   }, 60_000);
 
-  it("searches the document and reports geometry per match", async () => {
+  it("searches the document and reports geometry and a snippet per match", async () => {
     const { matches } = (await simple.search({ text: "Jane Doe" })) as {
-      matches: Array<{ segments: Array<{ quad: unknown; rect: unknown }> }>;
+      matches: Array<{ segments: Array<{ quad: unknown; rect: unknown }>; text: string }>;
     };
     expect(matches.length).toBeGreaterThan(0);
     expect(matches[0].segments.length).toBeGreaterThan(0);
     expect(matches[0].segments[0].rect).toBeDefined();
+    expect(matches[0].text).toContain("Jane Doe");
   }, 60_000);
 
   it("finds the word under a point and gives its segments", async () => {
