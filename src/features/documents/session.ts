@@ -41,7 +41,7 @@ import {
   type ObservedLineRun,
 } from "../text-edit/line-metrics.ts";
 import { mapTextToRuns, type RunFormat, type StyledSourceRun } from "../text-edit/line-style.ts";
-import { readInkColors } from "../text-edit/text-color.ts";
+import { readLineColors } from "../text-edit/text-color.ts";
 import { verifySanitizedOutput } from "./metadata-verification.ts";
 import { downloadBytes, withSuffix } from "../../lib/download.ts";
 import { canWriteHandle, writeToHandle, type DiskHandle } from "./disk-file.ts";
@@ -119,6 +119,12 @@ export interface LineStyle {
   fontFamily: string;
   /** The first run's ink colour, sampled from the rendered page when readable. */
   color: string | null;
+  /**
+   * The colour behind the line's glyphs, sampled from the same render. The
+   * redaction that removes the line fills with it, so the background under
+   * the line is kept instead of turning white.
+   */
+  background?: string | null;
   /** Whether a probe measured the line, rather than the fallback standing in. */
   measured: boolean;
 }
@@ -165,6 +171,7 @@ function fallbackLineStyle(target: TextEditTarget): ResolvedLineStyle {
     runs,
     fontFamily: "helvetica",
     color: null,
+    background: null,
     measured: false,
     dxRatio: FALLBACK_METRICS.dxRatio,
     dyTopRatio: FALLBACK_METRICS.dyTopRatio,
@@ -194,7 +201,7 @@ async function resolveLineStyle(
   const observed = target.runs;
   if (observed.length === 0) return fallbackLineStyle(target);
   const [colors, measurement] = await Promise.all([
-    readInkColors(
+    readLineColors(
       document,
       page.ref,
       observed.map((run) => ({ rect: run.rect, fontSize: run.fontSize })),
@@ -213,6 +220,8 @@ async function resolveLineStyle(
     })(),
   ]);
   const measuredRuns = measurement?.runs ?? [];
+  const sampled = colors.map((color) => color ?? { ink: null, background: null });
+  const firstColor = sampled[0] ?? { ink: null, background: null };
   const runs: StyledSourceRun[] = observed.map((run, index) => {
     const measuredRun = measuredRuns[index];
     return {
@@ -227,14 +236,15 @@ async function resolveLineStyle(
         fontSize: measuredRun?.fontSize ?? (run.fontSize > 0 ? run.fontSize : 11),
         letterSpacing: measuredRun?.letterSpacing ?? 0,
         horizontalScale: measuredRun?.horizontalScale ?? 1,
-        color: colors[index] ?? "#1a1712",
+        color: sampled[index]?.ink ?? "#1a1712",
       },
     };
   });
   return {
     runs,
     fontFamily: runs[0]?.style.fontName ?? "helvetica",
-    color: colors[0] ?? null,
+    color: firstColor.ink,
+    background: firstColor.background,
     measured: measurement?.measured ?? false,
     dxRatio: measurement?.dxRatio ?? FALLBACK_METRICS.dxRatio,
     dyTopRatio: measurement?.dyTopRatio ?? FALLBACK_METRICS.dyTopRatio,
@@ -254,11 +264,15 @@ async function redactLine(
   document: PdfDocument,
   page: PdfPageInfo,
   target: TextEditTarget,
+  fill: string | null,
 ): Promise<void> {
   const mark = await document.createAnnotation(page.ref, {
     subtype: "redact",
     quadPoints: target.quadPoints as never,
-    interiorColor: null,
+    // The engine fills the redacted area: `null` paints white, which wipes a
+    // dark or coloured page background out from under the line and makes a
+    // light replacement invisible. Fill with the sampled background instead.
+    interiorColor: fill ?? "#ffffff",
     overlayText: null,
     repeat: false,
   } as never);
@@ -1061,7 +1075,7 @@ export function createSession(options: SessionOptions): DocumentSession {
       // Read how the line looks first: once its glyphs are removed there is no ink
       // left to sample, and the line's own text is the only thing to measure.
       const style = await resolveStyleFor(target);
-      await redactLine(document, page, target);
+      await redactLine(document, page, target, style.background ?? null);
       store.set({
         dirty: true,
         textEdit: {

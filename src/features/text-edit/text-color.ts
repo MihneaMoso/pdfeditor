@@ -58,6 +58,17 @@ const toHex = (value: number): string =>
     .toString(16)
     .padStart(2, "0");
 
+export interface SampledLineColors {
+  /** The colour of the glyph strokes, or `null` when they cannot be read. */
+  ink: string | null;
+  /**
+   * The colour behind the glyphs, the majority cluster of the rect. Replaced
+   * with this colour when the line's glyphs are redacted, so a redaction over
+   * a dark or coloured background does not leave a white box behind.
+   */
+  background: string | null;
+}
+
 /**
  * Sample the ink colour inside `rect` (page points, y down) from a raster of
  * the whole page, rendered upright at `scale` pixels per point.
@@ -67,6 +78,19 @@ export function sampleInkColorFromRaster(
   rect: PageBox,
   scale: number,
 ): string | null {
+  return sampleLineColorsFromRaster(raster, rect, scale)?.ink ?? null;
+}
+
+/**
+ * Sample both the ink and the background colour inside `rect` (page points,
+ * y down) from a raster of the whole page, rendered upright at `scale` pixels
+ * per point.
+ */
+export function sampleLineColorsFromRaster(
+  raster: { width: number; height: number; stride: number; data: ArrayBuffer },
+  rect: PageBox,
+  scale: number,
+): SampledLineColors | null {
   if (scale <= 0 || rect.width <= 0 || rect.height <= 0) return null;
 
   const left = Math.max(0, Math.floor(rect.x * scale));
@@ -145,8 +169,18 @@ export function sampleInkColorFromRaster(
   else if (!darkValid) picked = bright;
   else if (dark.count !== bright.count) picked = dark.count < bright.count ? dark : bright;
   else picked = darkDistance >= brightDistance ? dark : bright;
+  // The other cluster is the page behind the glyphs: the ink is the minority,
+  // the background the majority. It is the fill the redaction over this line
+  // must paint, or a light-on-dark line is wiped out by the redaction's
+  // default white fill.
+  const other = picked === dark ? bright : dark;
 
-  return `#${toHex(picked.red / picked.count)}${toHex(picked.green / picked.count)}${toHex(picked.blue / picked.count)}`;
+  const hex = (cluster: typeof dark): string =>
+    `#${toHex(cluster.red / cluster.count)}${toHex(cluster.green / cluster.count)}${toHex(cluster.blue / cluster.count)}`;
+  return {
+    ink: hex(picked),
+    background: other.count >= MIN_PIXELS ? hex(other) : null,
+  };
 }
 
 /**
@@ -157,12 +191,12 @@ export function sampleInkColorFromRaster(
  * page: a full-page raster of a large page is the slowest part of opening a
  * line for editing, and none of the rest of the page is sampled.
  */
-export async function readInkColors(
+export async function readLineColors(
   document: PdfDocument,
   page: PageRef,
   runs: readonly { rect: PageBox; fontSize: number }[],
   size: PageSize,
-): Promise<Array<string | null>> {
+): Promise<Array<SampledLineColors | null>> {
   if (runs.length === 0) return [];
   const visible = runs.filter(
     (run) => run.rect.width > 0 && run.rect.height > 0 && size.width > 0 && size.height > 0,
@@ -205,7 +239,7 @@ export async function readInkColors(
     const pixelScale = raster.width / area.width;
     return runs.map((run) => {
       if (run.rect.width <= 0 || run.rect.height <= 0) return null;
-      return sampleInkColorFromRaster(
+      return sampleLineColorsFromRaster(
         raster,
         {
           x: run.rect.x - area.x,
@@ -219,6 +253,17 @@ export async function readInkColors(
   } catch {
     return runs.map(() => null);
   }
+}
+
+/** Sample only the ink colour of each run; see `readLineColors`. */
+export async function readInkColors(
+  document: PdfDocument,
+  page: PageRef,
+  runs: readonly { rect: PageBox; fontSize: number }[],
+  size: PageSize,
+): Promise<Array<string | null>> {
+  const colors = await readLineColors(document, page, runs, size);
+  return colors.map((color) => color?.ink ?? null);
 }
 
 /**

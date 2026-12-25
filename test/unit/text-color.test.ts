@@ -7,7 +7,10 @@
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { sampleInkColorFromRaster } from "../../src/features/text-edit/text-color.ts";
+import {
+  sampleInkColorFromRaster,
+  sampleLineColorsFromRaster,
+} from "../../src/features/text-edit/text-color.ts";
 
 const WIDTH = 80;
 const HEIGHT = 24;
@@ -60,5 +63,19 @@ describe("ink colour sampling", () => {
   it("returns null when the region has no contrast", () => {
     const color = sampleInkColorFromRaster(rasterOf([255, 255, 255], [255, 255, 255]), rect, 1);
     expect(color).toBeNull();
+  });
+
+  it("reads the background behind light ink on dark artwork", () => {
+    const colors = sampleLineColorsFromRaster(rasterOf([20, 25, 40], [255, 255, 255]), rect, 1);
+    expect(colors).not.toBeNull();
+    expect(parse(colors!.ink!)).toEqual([255, 255, 255]);
+    expect(parse(colors!.background!)).toEqual([20, 25, 40]);
+  });
+
+  it("reads the background behind dark ink on coloured paper", () => {
+    const colors = sampleLineColorsFromRaster(rasterOf([210, 48, 0], [0, 0, 0]), rect, 1);
+    expect(colors).not.toBeNull();
+    expect(parse(colors!.ink!)).toEqual([0, 0, 0]);
+    expect(parse(colors!.background!)).toEqual([210, 48, 0]);
   });
 });

@@ -400,3 +400,107 @@ describe("line edits through the session", () => {
     }
   }, 120_000);
 });
+
+/** A one-page PDF: a filled background and one line of text on top of it. */
+function backgroundPdf(background: string, ink: string, text: string): Uint8Array {
+  const channel = (value: string): string => {
+    const parts = [1, 3, 5].map((at) => parseInt(value.slice(at, at + 2), 16) / 255);
+    return parts.map((part) => part.toFixed(3)).join(" ");
+  };
+  const content =
+    `${channel(background)} rg 0 0 400 300 re f\n` +
+    `${channel(ink)} rg BT /F1 14 Tf 40 200 Td (${text}) Tj ET\n`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    `<< /Length ${content.length} >>\nstream\n${content}endstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(out.length);
+    out += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) out += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(out);
+}
+
+function rasterHistogram(raster: {
+  width: number;
+  height: number;
+  stride: number;
+  data: ArrayBuffer;
+}): { top: Array<{ rgb: [number, number, number]; count: number }>; brightest: number } {
+  const bytes = new Uint8Array(raster.data);
+  const counts = new Map<string, { rgb: [number, number, number]; count: number }>();
+  let brightest = 0;
+  for (let y = 0; y < raster.height; y++) {
+    for (let x = 0; x < raster.width; x++) {
+      const offset = y * raster.stride + x * 4;
+      if ((bytes[offset + 3] ?? 255) < 128) continue;
+      const rgb: [number, number, number] = [
+        bytes[offset] ?? 0,
+        bytes[offset + 1] ?? 0,
+        bytes[offset + 2] ?? 0,
+      ];
+      brightest = Math.max(brightest, rgb[0], rgb[1], rgb[2]);
+      const key = rgb.join(",");
+      const entry = counts.get(key);
+      if (entry === undefined) counts.set(key, { rgb, count: 1 });
+      else entry.count++;
+    }
+  }
+  return { top: [...counts.values()].sort((a, b) => b.count - a.count), brightest };
+}
+
+describe("line edits keep a non-white page background", () => {
+  it("preserves a dark background and keeps white replacement text visible", async () => {
+    const bytes = backgroundPdf("#111111", "#ffffff", "White on dark");
+    const document = await openDocument({ fileName: "dark-bg.pdf", bytes });
+    const session = createSession({
+      document,
+      fileName: "dark-bg.pdf",
+      fileSize: bytes.byteLength,
+      id: "dark-bg-session",
+    });
+    await session.open();
+    const target = await targetForLine(document, 0, "White on dark");
+    const page = session.store.get().pages[0]!;
+    const area = {
+      x: Math.max(0, target.rect.x - 10),
+      y: Math.max(0, target.rect.y - 10),
+      width: target.rect.width + 20,
+      height: target.rect.height + 20,
+    };
+
+    expect(await session.beginLineEdit(target, 0)).toBe(true);
+    const style = session.store.get().textEdit.style;
+    expect(style).not.toBeNull();
+    expect(colorDistance(style!.background ?? "#000000", "#111111")).toBeLessThan(4);
+
+    // The redaction that removed the glyphs must leave the dark background,
+    // not paint its default white box over it.
+    const afterRedact = rasterHistogram(await document.renderRaster(page.ref, 800, area));
+    expect(afterRedact.top[0]!.rgb[0]).toBeLessThan(40);
+    expect(afterRedact.top[0]!.rgb[1]).toBeLessThan(40);
+    expect(afterRedact.top[0]!.rgb[2]).toBeLessThan(40);
+    expect(colorDistance(style!.runs[0]!.style.color, "#ffffff")).toBeLessThan(6);
+
+    session.setTextEditValue("Edited line");
+    expect(await session.commitLineEdit()).toBe(true);
+    expect(session.store.get().textEdit.error).toBeNull();
+    const afterWrite = rasterHistogram(await document.renderRaster(page.ref, 800, area));
+    // The background is still dark, and the rewritten glyphs are light pixels
+    // on it, not light ink lost on a white box.
+    expect(afterWrite.top[0]!.rgb[0]).toBeLessThan(40);
+    expect(afterWrite.brightest).toBeGreaterThan(240);
+
+    await session.close();
+    await document.close();
+  }, 60_000);
+});
