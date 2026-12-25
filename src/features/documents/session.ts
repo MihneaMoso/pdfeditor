@@ -517,7 +517,11 @@ export interface DocumentSession {
   sanitizeMetadata(): Promise<void>;
   refreshPages(): Promise<void>;
   refreshAnnotations(): Promise<void>;
-  createAnnotation(page: PageRef, draft: AnnotationDraft): Promise<Annotation | null>;
+  createAnnotation(
+    page: PageRef,
+    draft: AnnotationDraft,
+    options?: { resources?: Partial<Record<string, Uint8Array | Blob>> },
+  ): Promise<Annotation | null>;
   updateAnnotation(page: PageRef, ref: AnnotationRef, patch: unknown): Promise<void>;
   deleteAnnotation(page: PageRef, ref: AnnotationRef): Promise<void>;
   duplicateAnnotation(page: PageRef, ref: AnnotationRef): Promise<void>;
@@ -661,6 +665,10 @@ export function createSession(options: SessionOptions): DocumentSession {
   });
 
   const state = (): SessionState => store.get();
+  const pageIndexOf = (ref: PageRef): number => {
+    const key = JSON.stringify(ref);
+    return state().pages.findIndex((page) => JSON.stringify(page.ref) === key);
+  };
   let unsubscribeMutation: (() => void) | null = null;
   let closed = false;
   /** True once metadata has been cleared: later saves stay full rewrites. */
@@ -1357,11 +1365,18 @@ export function createSession(options: SessionOptions): DocumentSession {
       }
     },
 
-    async createAnnotation(page, draft) {
+    async createAnnotation(page, draft, options) {
       try {
-        const created = await document.createAnnotation(page, draft);
+        const created = await document.createAnnotation(page, draft, options);
+        const index = pageIndexOf(page);
+        if (index >= 0) bumpPages([index]);
         store.set({ selectedAnnotation: created.ref, dirty: true });
         syncHistory();
+        try {
+          store.set({ annotations: await document.listAnnotations() });
+        } catch {
+          // The overlay list is a convenience; the write itself succeeded.
+        }
         return created;
       } catch (error) {
         fail(error);
@@ -1372,8 +1387,15 @@ export function createSession(options: SessionOptions): DocumentSession {
     async updateAnnotation(page, ref, patch) {
       try {
         await document.updateAnnotation(page, ref, patch);
+        const index = pageIndexOf(page);
+        if (index >= 0) bumpPages([index]);
         store.set({ dirty: true });
         syncHistory();
+        try {
+          store.set({ annotations: await document.listAnnotations() });
+        } catch {
+          // See above.
+        }
       } catch (error) {
         fail(error);
       }
@@ -1382,8 +1404,15 @@ export function createSession(options: SessionOptions): DocumentSession {
     async deleteAnnotation(page, ref) {
       try {
         await document.deleteAnnotation(page, ref);
+        const index = pageIndexOf(page);
+        if (index >= 0) bumpPages([index]);
         store.set({ dirty: true, selectedAnnotation: null });
         syncHistory();
+        try {
+          store.set({ annotations: await document.listAnnotations() });
+        } catch {
+          // See above.
+        }
       } catch (error) {
         fail(error);
       }
@@ -1392,7 +1421,9 @@ export function createSession(options: SessionOptions): DocumentSession {
     async duplicateAnnotation(page, ref) {
       try {
         const annotations = state().annotations ?? (await document.listAnnotations());
-        const original = annotations.find((item: Annotation) => item.ref === ref);
+        const original = annotations.find(
+          (item: Annotation) => JSON.stringify(item.ref) === JSON.stringify(ref),
+        );
         if (original === undefined) {
           fail(new PdfError("not-found"));
           return;
@@ -1403,8 +1434,15 @@ export function createSession(options: SessionOptions): DocumentSession {
           rect: { ...rect, x: rect.x + 12, y: rect.y + 12 },
         };
         await document.createAnnotation(page, copy);
+        const index = pageIndexOf(page);
+        if (index >= 0) bumpPages([index]);
         store.set({ dirty: true });
         syncHistory();
+        try {
+          store.set({ annotations: await document.listAnnotations() });
+        } catch {
+          // See above.
+        }
       } catch (error) {
         fail(error);
       }

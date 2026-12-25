@@ -11,16 +11,16 @@
 
 :root {
   /* `only light` opts the app out of Chrome's Auto Dark Theme (and similar
-     forced-dark heuristics): the app has its own light and dark palettes, and
-     forced dark would invert the in-place editor's dark ink to white on the
+     forced-dark heuristics): the app has its own light palette, and forced
+     dark would invert the in-place editor's dark ink to white on the
      still-white PDF page, making the text vanish on Android. */
   color-scheme: only light;
 
   /* Surfaces */
-  --bg-app: #f7f3ea;
+  --bg-app: #f6f1e7;
   --bg-panel: #fffdf8;
-  --bg-panel-muted: #f2ecdf;
-  --bg-stage: #eae4d6;
+  --bg-panel-muted: #f1ebde;
+  --bg-stage: #e9e3d5;
   --bg-raised: #fffdf8;
   --bg-hover: #f1ebde;
   --bg-active: #f8ecc8;
@@ -63,9 +63,9 @@
   --swatch-8: #1b1712;
 
   /* Geometry */
-  --radius-sm: 3px;
-  --radius-md: 6px;
-  --radius-lg: 10px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
   --radius-pill: 999px;
 
   --space-1: 4px;
@@ -87,15 +87,14 @@
   --text-2xl: 28px;
 
   /* Elevation: warm shadows, restrained */
-  --shadow-sm: 0 1px 2px rgb(46 38 24 / 6%), 0 1px 3px rgb(46 38 24 / 8%);
-  --shadow-md: 0 3px 10px rgb(46 38 24 / 10%), 0 1px 3px rgb(46 38 24 / 6%);
-  --shadow-lg: 0 16px 44px rgb(46 38 24 / 16%), 0 4px 10px rgb(46 38 24 / 8%);
+  --shadow-sm: 0 1px 2px rgb(46 38 24 / 7%), 0 1px 3px rgb(46 38 24 / 9%);
+  --shadow-md: 0 4px 14px rgb(46 38 24 / 12%), 0 1px 3px rgb(46 38 24 / 7%);
+  --shadow-lg: 0 18px 48px rgb(46 38 24 / 18%), 0 4px 10px rgb(46 38 24 / 8%);
 
   /* Layout */
-  --topbar-height: 52px;
-  --toolbar-height: 44px;
-  --panel-width: 248px;
-  --panel-width-mobile: 84%;
+  --topbar-height: 58px;
+  --rail-width: 76px;
+  --panel-width: 300px;
   --z-stage: 1;
   --z-overlay: 20;
   --z-panel: 30;

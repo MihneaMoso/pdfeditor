@@ -7,9 +7,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AnnotationRef, PdfQuad, PdfRotation, TextLayout } from "@embedpdf/engine";
+import type { Annotation, AnnotationRef, PdfQuad, PdfRotation, TextLayout } from "@embedpdf/engine";
 
 import { useStore } from "../../lib/store.ts";
+import { ICONS } from "../../components/ui/icons.tsx";
 import type { PageBox, PagePoint, PdfPageInfo } from "../../pdf/engine/types.ts";
 import { widgetRectOf } from "../../pdf/engine/types.ts";
 import type { DocumentSession, ResolvedLineStyle, TextEditTarget } from "../documents/session.ts";
@@ -55,6 +56,58 @@ type DragState =
 interface PageText {
   layout: TextLayout | null;
   loading: boolean;
+}
+
+/** Annotation kinds that a click on the page selects as an object. */
+const OBJECT_KINDS = new Set([
+  "free-text",
+  "freetext",
+  "square",
+  "circle",
+  "line",
+  "ink",
+  "stamp",
+  "highlight",
+  "underline",
+  "strikeout",
+]);
+
+/** Kinds whose box can be resized by dragging a corner handle. */
+const RESIZABLE_KINDS = new Set(["free-text", "freetext", "square", "circle", "stamp"]);
+
+interface ObjectDragState {
+  pageIndex: number;
+  ref: AnnotationRef;
+  annotation: Annotation;
+  mode: "move" | "resize";
+  handle: "nw" | "ne" | "sw" | "se";
+  startClient: { x: number; y: number };
+  startRect: PageBox;
+  preview: PageBox;
+}
+
+/** Convert a screen-pixel delta into page points for one placement. */
+function clientDeltaToPage(placement: PagePlacement, dxCss: number, dyCss: number): PagePoint {
+  const origin = pagePointToCss(placement, { x: 0, y: 0 });
+  const ex = pagePointToCss(placement, { x: 1, y: 0 });
+  const ey = pagePointToCss(placement, { x: 0, y: 1 });
+  const vx = { x: ex.left - origin.left, y: ex.top - origin.top };
+  const vy = { x: ey.left - origin.left, y: ey.top - origin.top };
+  const ax = (dxCss * vx.x + dyCss * vx.y) / (vx.x * vx.x + vx.y * vx.y || 1);
+  const ay = (dxCss * vy.x + dyCss * vy.y) / (vy.x * vy.x + vy.y * vy.y || 1);
+  return { x: ax, y: ay };
+}
+
+/** Keep an object's box inside the page and at a usable minimum size. */
+function clampBox(box: PageBox, pageSize: { width: number; height: number }): PageBox {
+  const width = Math.max(8, Math.min(box.width, pageSize.width));
+  const height = Math.max(8, Math.min(box.height, pageSize.height));
+  return {
+    x: Math.max(0, Math.min(box.x, pageSize.width - width)),
+    y: Math.max(0, Math.min(box.y, pageSize.height - height)),
+    width,
+    height,
+  };
 }
 
 /** The smallest box that covers every segment of a line. */
@@ -228,6 +281,10 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
     rect: PageBox;
   } | null>(null);
   const [editingText, setEditingText] = useState("");
+  // An annotation being moved or resized on the page. The engine write lands
+  // on release, so dragging stays at frame rate and the page redraws once.
+  const [objectDrag, setObjectDrag] = useState<ObjectDragState | null>(null);
+  const objectDragRef = useRef<ObjectDragState | null>(null);
   // One line of existing text, open for editing in place. Its text, measured
   // look and caret position live in the session, because the write back is a
   // document operation every path (save, close, unmount) can trigger.
@@ -283,12 +340,12 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
     return () => observer.disconnect();
   }, []);
 
-  // Keep fit modes correct when the container changes size.
+  // Keep fit modes correct when the container changes size or the mode changes.
   useEffect(() => {
     if (viewport.width > 0 && viewport.height > 0) {
       session.applyFit({ width: viewport.width, height: viewport.height });
     }
-  }, [session, viewport.width, viewport.height, layout.placements.length]);
+  }, [session, viewport.width, viewport.height, layout.placements.length, state.zoomMode]);
 
   // Follow the active search result. Jump straight there: an animated scroll
   // across a long document mounts and unmounts pages the whole way and makes
@@ -609,6 +666,153 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
     [],
   );
 
+  /** The object annotation under a page point, if any. */
+  const annotationAt = useCallback(
+    (pageIndex: number, point: PagePoint): Annotation | null => {
+      const page = state.pages[pageIndex];
+      const annotations = session.store.get().annotations ?? [];
+      if (page === undefined) return null;
+      const pageKey = JSON.stringify(page.ref);
+      for (let index = annotations.length - 1; index >= 0; index--) {
+        const annotation = annotations[index];
+        if (annotation === undefined) continue;
+        if (!OBJECT_KINDS.has(annotation.subtype)) continue;
+        if (JSON.stringify(annotation.page) !== pageKey) continue;
+        const rect = annotation.rect;
+        const pad = 4;
+        if (
+          point.x >= rect.x - pad &&
+          point.x <= rect.x + rect.width + pad &&
+          point.y >= rect.y - pad &&
+          point.y <= rect.y + rect.height + pad
+        ) {
+          return annotation;
+        }
+      }
+      return null;
+    },
+    [session, state.pages],
+  );
+
+  const beginObjectDrag = useCallback(
+    (
+      event: React.PointerEvent,
+      placement: PagePlacement,
+      annotation: Annotation,
+      mode: ObjectDragState["mode"],
+      handle: ObjectDragState["handle"],
+    ): void => {
+      if (event.button !== 0 && event.pointerType === "mouse") return;
+      event.preventDefault();
+      event.stopPropagation();
+      try {
+        (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+      } catch {
+        // Capture is a nicety; dragging still works through bubbling events.
+      }
+      const next: ObjectDragState = {
+        pageIndex: placement.index,
+        ref: annotation.ref,
+        annotation,
+        mode,
+        handle,
+        startClient: { x: event.clientX, y: event.clientY },
+        startRect: { ...annotation.rect },
+        preview: { ...annotation.rect },
+      };
+      objectDragRef.current = next;
+      setObjectDrag(next);
+    },
+    [],
+  );
+
+  const moveObjectDrag = useCallback(
+    (event: React.PointerEvent, placement: PagePlacement): void => {
+      const current = objectDragRef.current;
+      if (current === null) return;
+      const delta = clientDeltaToPage(
+        placement,
+        event.clientX - current.startClient.x,
+        event.clientY - current.startClient.y,
+      );
+      const start = current.startRect;
+      let next: PageBox;
+      if (current.mode === "move") {
+        next = { ...start, x: start.x + delta.x, y: start.y + delta.y };
+      } else {
+        let x = start.x;
+        let y = start.y;
+        let width = start.width;
+        let height = start.height;
+        if (current.handle === "nw" || current.handle === "sw") {
+          const right = start.x + start.width;
+          x = start.x + delta.x;
+          width = right - x;
+          if (width < 8) {
+            x = right - 8;
+            width = 8;
+          }
+        } else {
+          width = start.width + delta.x;
+          if (width < 8) width = 8;
+        }
+        if (current.handle === "nw" || current.handle === "ne") {
+          const bottom = start.y + start.height;
+          y = start.y + delta.y;
+          height = bottom - y;
+          if (height < 8) {
+            y = bottom - 8;
+            height = 8;
+          }
+        } else {
+          height = start.height + delta.y;
+          if (height < 8) height = 8;
+        }
+        next = { x, y, width, height };
+      }
+      next = clampBox(next, placement.page.size);
+      const previous = current.preview;
+      if (
+        Math.abs(previous.x - next.x) < 0.01 &&
+        Math.abs(previous.y - next.y) < 0.01 &&
+        Math.abs(previous.width - next.width) < 0.01 &&
+        Math.abs(previous.height - next.height) < 0.01
+      ) {
+        return;
+      }
+      const updated = { ...current, preview: next };
+      objectDragRef.current = updated;
+      setObjectDrag(updated);
+    },
+    [],
+  );
+
+  const endObjectDrag = useCallback(
+    async (event: React.PointerEvent): Promise<void> => {
+      const current = objectDragRef.current;
+      objectDragRef.current = null;
+      try {
+        (event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId);
+      } catch {
+        // The browser releases the pointer on its own at pointerup.
+      }
+      setObjectDrag(null);
+      if (current === null) return;
+      const before = current.startRect;
+      const after = current.preview;
+      if (
+        Math.abs(before.x - after.x) < 0.05 &&
+        Math.abs(before.y - after.y) < 0.05 &&
+        Math.abs(before.width - after.width) < 0.05 &&
+        Math.abs(before.height - after.height) < 0.05
+      ) {
+        return;
+      }
+      await session.updateAnnotation(current.annotation.page, current.ref, { rect: after });
+    },
+    [session],
+  );
+
   const finishDrag = useCallback(
     async (event: React.PointerEvent, pageIndex: number, point: PagePoint) => {
       if (event.pointerType === "touch") {
@@ -616,9 +820,15 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
         if (tap !== null && tap.pointerId === event.pointerId) {
           touchTapRef.current = null;
           const moved = Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY);
-          // A tap (not a scroll or pinch) on the page edits the line under it.
+          // A tap (not a scroll or pinch) selects an object, or else edits the
+          // line of text under it.
           if (!multiTouchRef.current && moved < 8) {
-            void beginTextEdit(tap.pageIndex, tap.point);
+            const hit = annotationAt(tap.pageIndex, tap.point);
+            if (hit !== null) session.selectAnnotation(hit.ref);
+            else {
+              session.selectAnnotation(null);
+              void beginTextEdit(tap.pageIndex, tap.point);
+            }
           }
           return;
         }
@@ -653,9 +863,16 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
           tool === "strikeout" ||
           tool === "redact"
         ) {
-          // A click (no drag) on text with the select tool enters in-place
-          // editing automatically — no tool switch, no dialog.
+          // A click (no drag) with the select tool selects an object under
+          // the pointer, or enters in-place editing on the text under it — no
+          // tool switch, no dialog.
           if (tool === "select" && box.width < 2 && box.height < 2) {
+            const hit = annotationAt(pageIndex, point);
+            if (hit !== null) {
+              session.selectAnnotation(hit.ref);
+              return;
+            }
+            session.selectAnnotation(null);
             void beginTextEdit(pageIndex, point);
             return;
           }
@@ -707,12 +924,23 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
           return;
         }
 
-        if (box.width < 2 || box.height < 2) return;
-
         if (tool === "freetext") {
+          // Clicking with the text tool adds a ready-to-type box; dragging
+          // sets its own width and height.
+          const click = box.width < 6 && box.height < 6;
+          const width = click ? Math.min(200, Math.max(40, page.size.width - 16)) : box.width;
+          const height = click ? 36 : box.height;
+          const targetBox: PageBox = click
+            ? {
+                x: Math.max(8, Math.min(start.x, page.size.width - width - 8)),
+                y: Math.max(8, Math.min(start.y, page.size.height - height - 8)),
+                width,
+                height,
+              }
+            : box;
           const created = await session.createAnnotation(page.ref, {
             subtype: "free-text",
-            box,
+            box: targetBox,
             contents: "",
             fontSize: style.fontSize,
             fontFamily: style.fontFamily,
@@ -722,11 +950,13 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
             strokeWidth: 0,
           } as never);
           if (created !== null) {
-            setEditingBox({ pageIndex, ref: created.ref, rect: box });
+            setEditingBox({ pageIndex, ref: created.ref, rect: targetBox });
             setEditingText("");
           }
           return;
         }
+
+        if (box.width < 2 || box.height < 2) return;
 
         if (tool === "square" || tool === "circle") {
           await session.createAnnotation(page.ref, {
@@ -775,7 +1005,7 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
         event;
       }
     },
-    [beginTextEdit, drag, loadLayout, session, state.pages, state.toolStyle],
+    [annotationAt, beginTextEdit, drag, loadLayout, session, state.pages, state.toolStyle],
   );
 
   /** A browser-owned scroll/pinch or a lost touch cancels whatever was dragging. */
@@ -935,6 +1165,71 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
           value={ghostEdit.value}
         />,
       );
+    }
+    // The selected object: a gold outline, corner handles for resizing and a
+    // delete button. Only one layer of chrome, and only when an object is
+    // selected — the page itself stays untouched.
+    if (textEdit === null && editingBox === null && state.selectedAnnotation !== null) {
+      const selectedKey = JSON.stringify(state.selectedAnnotation);
+      const pageKey = JSON.stringify(placement.page.ref);
+      const selected = (state.annotations ?? []).find(
+        (annotation) =>
+          JSON.stringify(annotation.ref) === selectedKey &&
+          JSON.stringify(annotation.page) === pageKey,
+      );
+      if (selected !== undefined && selected.subtype !== "redact") {
+        const dragging =
+          objectDrag !== null &&
+          objectDrag.pageIndex === placement.index &&
+          JSON.stringify(objectDrag.ref) === selectedKey;
+        const live = dragging ? objectDrag.preview : selected.rect;
+        const cssBox = pageBoxToCss(placement, live);
+        const resizable = RESIZABLE_KINDS.has(selected.subtype);
+        nodes.push(
+          <div
+            key="selection"
+            className={`selection-box${dragging ? " is-dragging" : ""}`}
+            style={{
+              left: `${cssBox.left}px`,
+              top: `${cssBox.top}px`,
+              width: `${Math.max(12, cssBox.width)}px`,
+              height: `${Math.max(12, cssBox.height)}px`,
+              transform: `rotate(${cssBox.angle}deg)`,
+            }}
+            onPointerDown={(event) => beginObjectDrag(event, placement, selected, "move", "se")}
+            onPointerMove={(event) => moveObjectDrag(event, placement)}
+            onPointerUp={(event) => void endObjectDrag(event)}
+            onPointerCancel={(event) => void endObjectDrag(event)}
+            onDoubleClick={(event) => event.stopPropagation()}
+          >
+            {resizable
+              ? (["nw", "ne", "sw", "se"] as const).map((handle) => (
+                  <span
+                    key={handle}
+                    className={`selection-handle selection-handle--${handle}`}
+                    onPointerDown={(event) => {
+                      event.stopPropagation();
+                      beginObjectDrag(event, placement, selected, "resize", handle);
+                    }}
+                  />
+                ))
+              : null}
+            <button
+              type="button"
+              className="selection-box__delete"
+              aria-label="Delete selected object"
+              title="Delete"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                void session.deleteAnnotation(selected.page, selected.ref);
+              }}
+            >
+              <ICONS.trash size={14} />
+            </button>
+          </div>,
+        );
+      }
     }
     if (textEdit !== null && textEdit.pageIndex === placement.index) {
       nodes.push(

@@ -3,6 +3,8 @@
  *
  * Only the controls the active tool actually accepts are shown, so a highlight
  * offers a colour while a text box offers a font, a size and an alignment.
+ * When an object is selected, its quick actions (duplicate, delete) sit here
+ * instead of in a hidden menu.
  */
 
 import { useStore } from "../../lib/store.ts";
@@ -15,11 +17,29 @@ import {
   TOOL_BY_ID,
 } from "./tools.ts";
 import {
+  Button,
   ColorSwatches,
   Field,
   Segmented,
   type SegmentedOption,
 } from "../../components/ui/controls.tsx";
+import type { Annotation } from "../../pdf/engine/types.ts";
+
+const KIND_LABELS: Record<string, string> = {
+  highlight: "highlight",
+  underline: "underline",
+  squiggly: "squiggle",
+  strikeout: "strikethrough",
+  freetext: "text box",
+  "free-text": "text box",
+  square: "rectangle",
+  circle: "ellipse",
+  line: "line",
+  ink: "drawing",
+  stamp: "image",
+  redact: "redaction mark",
+  text: "note",
+};
 
 const ALIGNMENT: readonly SegmentedOption<"left" | "center" | "right">[] = [
   { value: "left", label: "L" },
@@ -42,11 +62,48 @@ export function Properties({ session }: PropertiesProps) {
   const tool = TOOL_BY_ID.get(state.activeTool);
   const style = state.toolStyle;
 
+  const annotations = state.annotations ?? [];
+  const selectedKey =
+    state.selectedAnnotation === null ? null : JSON.stringify(state.selectedAnnotation);
+  const selected =
+    selectedKey === null
+      ? null
+      : (annotations.find((item: Annotation) => JSON.stringify(item.ref) === selectedKey) ?? null);
+
+  const selectionBar =
+    selected !== null && selected.subtype !== "redact" ? (
+      <div className="selection-bar">
+        <span className="selection-bar__label">
+          {KIND_LABELS[selected.subtype] ?? selected.subtype} selected
+        </span>
+        <Button
+          size="small"
+          icon="copy"
+          onClick={() => void session.duplicateAnnotation(selected.page, selected.ref)}
+        >
+          Duplicate
+        </Button>
+        <Button
+          size="small"
+          variant="danger"
+          icon="trash"
+          onClick={() => void session.deleteAnnotation(selected.page, selected.ref)}
+        >
+          Delete
+        </Button>
+      </div>
+    ) : null;
+
   if (tool === undefined || state.activeTool === "select" || state.activeTool === "pan") {
     return (
-      <p className="toolbar__hint">
-        Pick a tool. Every tool writes a real change to the PDF, not a picture of one.
-      </p>
+      <div className="properties properties--idle">
+        {selectionBar}
+        {selected === null ? (
+          <p className="toolbar__hint">
+            Click a line to edit it, or click an image or text box to move and resize it.
+          </p>
+        ) : null}
+      </div>
     );
   }
 
@@ -54,6 +111,7 @@ export function Properties({ session }: PropertiesProps) {
 
   return (
     <div className="properties">
+      {selectionBar}
       <p className="properties__hint">{tool.hint}</p>
 
       {state.activeTool === "freetext" ? (

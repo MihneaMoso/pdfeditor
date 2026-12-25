@@ -90,7 +90,11 @@ export interface PdfDocument {
   search(query: SearchQuery): Promise<unknown>;
   /** Every annotation in the document, or the ones on the given pages. */
   listAnnotations(): Promise<Annotation[]>;
-  createAnnotation(page: PageRef, draft: AnnotationDraft): Promise<Annotation>;
+  createAnnotation(
+    page: PageRef,
+    draft: AnnotationDraft,
+    options?: { resources?: Partial<Record<string, Uint8Array | Blob>> },
+  ): Promise<Annotation>;
   updateAnnotation(page: PageRef, ref: AnnotationRef, patch: unknown): Promise<void>;
   deleteAnnotation(page: PageRef, ref: AnnotationRef): Promise<void>;
   /**
@@ -321,9 +325,15 @@ export class EmbedPdfDocument implements PdfDocument {
     }
   }
 
-  async createAnnotation(page: PageRef, draft: AnnotationDraft): Promise<Annotation> {
+  async createAnnotation(
+    page: PageRef,
+    draft: AnnotationDraft,
+    options?: { resources?: Partial<Record<string, Uint8Array | Blob>> },
+  ): Promise<Annotation> {
     try {
-      const result = await this.handle.page(page).annotations.create(draft);
+      const result = await this.handle
+        .page(page)
+        .annotations.create(draft, options as Parameters<PageHandle["annotations"]["create"]>[1]);
       return result.annotation;
     } catch (error) {
       throw normalizeError(error);

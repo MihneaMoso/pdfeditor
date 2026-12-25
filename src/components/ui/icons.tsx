@@ -24,6 +24,14 @@ const S = ({ size = 18, className }: IconProps) => ({
   focusable: false,
 });
 
+export const IconHome = (p: IconProps) => (
+  <svg {...S(p)}>
+    <path d="M4 11l8-7 8 7" />
+    <path d="M6 10v10h12V10" />
+    <path d="M10 20v-6h4v6" />
+  </svg>
+);
+
 export const IconFile = (p: IconProps) => (
   <svg {...S(p)}>
     <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
@@ -291,6 +299,7 @@ export const IconChevron = (p: IconProps) => (
 );
 
 export const ICONS = {
+  home: IconHome,
   file: IconFile,
   open: IconOpen,
   save: IconSave,

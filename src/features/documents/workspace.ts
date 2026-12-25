@@ -34,6 +34,8 @@ export interface Workspace {
   setError(error: WorkspaceState["error"]): void;
   add(session: DocumentSession): void;
   activate(id: string): void;
+  /** Leave the editor for the home screen. Open documents stay open. */
+  goHome(): void;
   requestClose(id: string): void;
   resolveClose(confirmed: boolean): Promise<void>;
   toggleShortcuts(show?: boolean): void;
@@ -89,7 +91,7 @@ export function createWorkspace(): Workspace {
       store.set({
         sessions: [...state.sessions, session],
         activeId: session.store.get().id,
-        openPanel: state.openPanel ?? "pages",
+        openPanel: null,
         panelsOpen: true,
       });
       subscriptions.get(session)?.();
@@ -109,6 +111,10 @@ export function createWorkspace(): Workspace {
 
     activate(id) {
       store.set({ activeId: id });
+    },
+
+    goHome() {
+      store.set({ activeId: null, openPanel: null });
     },
 
     requestClose(id) {
