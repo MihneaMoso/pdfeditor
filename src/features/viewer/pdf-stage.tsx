@@ -1490,16 +1490,17 @@ function TextLineEditor({
       <span
         className="text-edit__ink"
         aria-hidden="true"
-        style={{
-          fontSize: `${fontPx}px`,
-          lineHeight: `${lineHeightPx}px`,
-          color: ink,
-          WebkitTextFillColor: ink,
-          fontFamily: face.fontFamily,
-          fontWeight: face.fontWeight,
-          fontStyle: face.fontStyle,
-          letterSpacing: `${letterSpacingPx}px`,
-        }}
+        style={
+          {
+            fontSize: `${fontPx}px`,
+            lineHeight: `${lineHeightPx}px`,
+            "--text-edit-ink": ink,
+            fontFamily: face.fontFamily,
+            fontWeight: face.fontWeight,
+            fontStyle: face.fontStyle,
+            letterSpacing: `${letterSpacingPx}px`,
+          } as React.CSSProperties
+        }
       >
         {draft}
       </span>

@@ -1542,6 +1542,7 @@
    rule can recolour it away from the page's white paper. */
 .text-edit__ink {
   position: absolute;
+  z-index: 1;
   left: 0;
   top: 0;
   display: block;
@@ -1552,11 +1553,13 @@
   -webkit-user-select: none;
   color-scheme: only light;
   forced-color-adjust: none;
-  -webkit-text-fill-color: currentcolor;
+  color: var(--text-edit-ink, #1a1712) !important;
+  -webkit-text-fill-color: var(--text-edit-ink, #1a1712) !important;
 }
 
 .text-edit textarea {
   position: relative;
+  z-index: 0;
   display: block;
   width: 100%;
   height: 100%;

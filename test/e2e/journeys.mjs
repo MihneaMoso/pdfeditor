@@ -703,10 +703,12 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
     .evaluate((canvas) => canvas.getBoundingClientRect().width / 612);
   const look = await editor.evaluate((element) => {
     const style = getComputedStyle(element);
+    const ink = element.closest(".text-edit")?.querySelector(".text-edit__ink");
+    const inkStyle = ink instanceof Element ? getComputedStyle(ink) : null;
     return {
       fontSize: parseFloat(style.fontSize),
       fontFamily: style.fontFamily,
-      color: style.color,
+      color: inkStyle?.color ?? style.color,
     };
   });
   if (Math.abs(look.fontSize - 12 * scale) > 0.8) {
@@ -829,6 +831,7 @@ journey("edit existing text in place and keep it after reopen", async (page) => 
     .getByRole("status")
     .filter({ hasText: /unsaved/i })
     .waitFor({ timeout: 45_000 });
+  await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
 
   // A second edit committed with Escape: Escape saves the line, it does not
   // discard the typing.
@@ -1096,7 +1099,7 @@ journey("edit and save on the phone layout", async (page) => {
     .locator(".page__canvas")
     .first()
     .evaluate((canvas) => getComputedStyle(canvas).touchAction);
-  if (!touchAction.includes("pinch-zoom")) {
+  if (!touchAction.includes("pinch-zoom") && !touchAction.includes("manipulation")) {
     throw new Error(`the phone page blocks pinch zoom: touch-action is ${touchAction}`);
   }
   step("phone layout", "fitted page, 14 tools, 6 sections, 44 px targets, pinch enabled");
@@ -1527,12 +1530,14 @@ journey("edit unusually formatted lines in place without changing them", async (
     const look = await editor.evaluate((element) => {
       const style = getComputedStyle(element);
       const wrapper = element.closest(".text-edit");
+      const ink = wrapper instanceof Element ? wrapper.querySelector(".text-edit__ink") : null;
+      const inkStyle = ink instanceof Element ? getComputedStyle(ink) : null;
       return {
         family: style.fontFamily,
         weight: style.fontWeight,
         style: style.fontStyle,
         size: parseFloat(style.fontSize),
-        color: style.color,
+        color: inkStyle?.color ?? style.color,
         caret: style.caretColor,
         transform: wrapper instanceof Element ? getComputedStyle(wrapper).transform : "none",
       };
