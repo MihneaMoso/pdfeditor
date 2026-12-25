@@ -78,4 +78,20 @@ describe("ink colour sampling", () => {
     expect(parse(colors!.ink!)).toEqual([0, 0, 0]);
     expect(parse(colors!.background!)).toEqual([210, 48, 0]);
   });
+
+  it("reads a short small line's ink when it is only a few pixels, not the paper", () => {
+    // A page number or a single narrow glyph: fewer ink pixels than noise would
+    // need. The majority white background must not be returned as the ink.
+    const data = new Uint8Array(WIDTH * HEIGHT * 4).fill(255);
+    for (const pixel of [(10 * WIDTH + 20) * 4, (11 * WIDTH + 20) * 4]) {
+      data[pixel] = 0;
+      data[pixel + 1] = 0;
+      data[pixel + 2] = 0;
+    }
+    const sparse = { width: WIDTH, height: HEIGHT, stride: WIDTH * 4, data: data.buffer };
+    const colors = sampleLineColorsFromRaster(sparse, rect, 1);
+    expect(colors).not.toBeNull();
+    expect(parse(colors!.ink!)).toEqual([0, 0, 0]);
+    expect(parse(colors!.background!)).toEqual([255, 255, 255]);
+  });
 });

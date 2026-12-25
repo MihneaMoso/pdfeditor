@@ -402,14 +402,14 @@ describe("line edits through the session", () => {
 });
 
 /** A one-page PDF: a filled background and one line of text on top of it. */
-function backgroundPdf(background: string, ink: string, text: string): Uint8Array {
+function backgroundPdf(background: string, ink: string, text: string, size = 14): Uint8Array {
   const channel = (value: string): string => {
     const parts = [1, 3, 5].map((at) => parseInt(value.slice(at, at + 2), 16) / 255);
     return parts.map((part) => part.toFixed(3)).join(" ");
   };
   const content =
     `${channel(background)} rg 0 0 400 300 re f\n` +
-    `${channel(ink)} rg BT /F1 14 Tf 40 200 Td (${text}) Tj ET\n`;
+    `${channel(ink)} rg BT /F1 ${size} Tf 40 200 Td (${text}) Tj ET\n`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -435,10 +435,15 @@ function rasterHistogram(raster: {
   height: number;
   stride: number;
   data: ArrayBuffer;
-}): { top: Array<{ rgb: [number, number, number]; count: number }>; brightest: number } {
+}): {
+  top: Array<{ rgb: [number, number, number]; count: number }>;
+  brightest: number;
+  darkest: number;
+} {
   const bytes = new Uint8Array(raster.data);
   const counts = new Map<string, { rgb: [number, number, number]; count: number }>();
   let brightest = 0;
+  let darkest = 255;
   for (let y = 0; y < raster.height; y++) {
     for (let x = 0; x < raster.width; x++) {
       const offset = y * raster.stride + x * 4;
@@ -449,13 +454,14 @@ function rasterHistogram(raster: {
         bytes[offset + 2] ?? 0,
       ];
       brightest = Math.max(brightest, rgb[0], rgb[1], rgb[2]);
+      darkest = Math.min(darkest, rgb[0], rgb[1], rgb[2]);
       const key = rgb.join(",");
       const entry = counts.get(key);
       if (entry === undefined) counts.set(key, { rgb, count: 1 });
       else entry.count++;
     }
   }
-  return { top: [...counts.values()].sort((a, b) => b.count - a.count), brightest };
+  return { top: [...counts.values()].sort((a, b) => b.count - a.count), brightest, darkest };
 }
 
 describe("line edits keep a non-white page background", () => {
@@ -499,6 +505,43 @@ describe("line edits keep a non-white page background", () => {
     // on it, not light ink lost on a white box.
     expect(afterWrite.top[0]!.rgb[0]).toBeLessThan(40);
     expect(afterWrite.brightest).toBeGreaterThan(240);
+
+    await session.close();
+    await document.close();
+  }, 60_000);
+
+  it("keeps a small short line's dark ink instead of sampling its white paper", async () => {
+    // A page number or a single narrow glyph: the line has only a few dark
+    // pixels, and the old sampler took the majority white paper as its ink.
+    const bytes = backgroundPdf("#ffffff", "#333333", "1", 8);
+    const document = await openDocument({ fileName: "small-line.pdf", bytes });
+    const session = createSession({
+      document,
+      fileName: "small-line.pdf",
+      fileSize: bytes.byteLength,
+      id: "small-line-session",
+    });
+    await session.open();
+    const target = await targetForLine(document, 0, "1");
+    const page = session.store.get().pages[0]!;
+    const area = {
+      x: Math.max(0, target.rect.x - 10),
+      y: Math.max(0, target.rect.y - 10),
+      width: target.rect.width + 20,
+      height: target.rect.height + 20,
+    };
+
+    expect(await session.beginLineEdit(target, 0)).toBe(true);
+    const style = session.store.get().textEdit.style;
+    expect(style).not.toBeNull();
+    expect(colorDistance(style!.runs[0]!.style.color, "#333333")).toBeLessThan(20);
+
+    session.setTextEditValue("Edited");
+    expect(await session.commitLineEdit()).toBe(true);
+    const afterWrite = rasterHistogram(await document.renderRaster(page.ref, 800, area));
+    // The page is still white and the rewritten glyphs are dark on it.
+    expect(afterWrite.top[0]!.rgb[0]).toBeGreaterThan(240);
+    expect(afterWrite.darkest).toBeLessThan(100);
 
     await session.close();
     await document.close();

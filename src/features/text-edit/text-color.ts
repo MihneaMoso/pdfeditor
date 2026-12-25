@@ -156,17 +156,20 @@ export function sampleLineColorsFromRaster(
   };
   const dark = cluster(true);
   const bright = cluster(false);
-  // Fewer pixels means ink; a tie (a very tight box around heavy glyphs) falls
-  // back to the end farther from the rect's median, which is the background.
+  // The ink is the minority cluster, the background the majority — even when
+  // the ink is only a handful of pixels. A short or small line (a page number,
+  // a single narrow glyph) can have fewer than MIN_PIXELS ink pixels, and
+  // rejecting that cluster used to pick the background as the "ink": the
+  // replacement was then written in the page's own colour and vanished. A tie
+  // (a very tight box around heavy glyphs) falls back to the end farther from
+  // the rect's median, which is the background.
   const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
   const darkDistance = Math.abs(darkest - median);
   const brightDistance = Math.abs(brightest - median);
-  const darkValid = dark.count >= MIN_PIXELS;
-  const brightValid = bright.count >= MIN_PIXELS;
-  if (!darkValid && !brightValid) return null;
   let picked: typeof dark;
-  if (!brightValid) picked = dark;
-  else if (!darkValid) picked = bright;
+  if (dark.count === 0 && bright.count === 0) return null;
+  else if (dark.count === 0) picked = bright;
+  else if (bright.count === 0) picked = dark;
   else if (dark.count !== bright.count) picked = dark.count < bright.count ? dark : bright;
   else picked = darkDistance >= brightDistance ? dark : bright;
   // The other cluster is the page behind the glyphs: the ink is the minority,
