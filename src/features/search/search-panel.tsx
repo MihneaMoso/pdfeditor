@@ -10,7 +10,7 @@ import { Button, IconButton } from "../../components/ui/controls.tsx";
 
 export interface SearchPanelProps {
   session: DocumentSession;
-  onGoToPage(index: number): void;
+  onGoToPage: (index: number) => void;
 }
 
 export function SearchPanel({ session, onGoToPage }: SearchPanelProps) {
@@ -21,12 +21,6 @@ export function SearchPanel({ session, onGoToPage }: SearchPanelProps) {
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
-
-  // Follow the session's search state: a click outside the panel, Escape or a
-  // programmatic clear also empties the input.
-  useEffect(() => {
-    setQuery(state.search.query);
-  }, [state.search.query]);
 
   const { matches, activeIndex, running, error } = state.search;
 
@@ -55,7 +49,8 @@ export function SearchPanel({ session, onGoToPage }: SearchPanelProps) {
           ref={inputRef}
           className="input"
           type="search"
-          value={query}
+          key={state.search.query}
+          defaultValue={state.search.query}
           placeholder="Find in document"
           aria-label="Find in document"
           onChange={(event) => setQuery(event.target.value)}

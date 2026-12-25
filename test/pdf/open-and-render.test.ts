@@ -97,8 +97,6 @@ describe("rendering", () => {
     const image = await simple
       .page(pages[0].ref)
       .render.image({ viewport: { kind: "width", width: 600 } });
-    const scale = image.width / (await image.objectUrl()).url.length; // no-op read
-    scale;
     const box = image.transform.pageToPixels({ x: 72, y: 66, width: 100, height: 30 });
     expect(box.width).toBeGreaterThan(0);
     const back = image.transform.pixelsToPage({ x: box.x, y: box.y });

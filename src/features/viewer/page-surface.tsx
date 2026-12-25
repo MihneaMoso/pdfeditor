@@ -8,16 +8,15 @@
  */
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { pageTransform, type PdfQuad, type PdfRotation } from "@embedpdf/engine";
+import { pageTransform, type PdfRotation } from "@embedpdf/engine";
 
-import type { PageBox, PagePoint, PdfPageInfo } from "../../pdf/engine/types.ts";
+import type { PagePoint } from "../../pdf/engine/types.ts";
 import type { PdfDocument } from "../../pdf/engine/pdf-engine-adapter.ts";
 import type { PagePlacement } from "./page-layout.ts";
-import type { ToolId, ToolStyle } from "../annotations/tools.ts";
 
 export interface PageInteraction {
   /** The page point under a pointer event, in PDF page space. */
-  toPagePoint(event: PointerEvent | React.PointerEvent): PagePoint;
+  toPagePoint: (event: PointerEvent | React.PointerEvent) => PagePoint;
 }
 
 export interface PageSurfaceProps {
@@ -31,16 +30,16 @@ export interface PageSurfaceProps {
    */
   revision: number;
   /** Called once the image for `revision` is decoded and on screen. */
-  onImageReady?(revision: number): void;
+  onImageReady?: (revision: number) => void;
   /** Overlay content, in image-pixel coordinates. */
   children?: React.ReactNode;
   /** HTML overlay used for form widgets and in-place editors. */
   htmlOverlay?: React.ReactNode;
-  onPointerDown?(event: React.PointerEvent, pagePoint: PagePoint): void;
-  onPointerMove?(event: React.PointerEvent, pagePoint: PagePoint): void;
-  onPointerUp?(event: React.PointerEvent, pagePoint: PagePoint): void;
-  onPointerCancel?(event: React.PointerEvent, pagePoint: PagePoint): void;
-  onDoubleClick?(event: React.MouseEvent, pagePoint: PagePoint): void;
+  onPointerDown?: (event: React.PointerEvent, pagePoint: PagePoint) => void;
+  onPointerMove?: (event: React.PointerEvent, pagePoint: PagePoint) => void;
+  onPointerUp?: (event: React.PointerEvent, pagePoint: PagePoint) => void;
+  onPointerCancel?: (event: React.PointerEvent, pagePoint: PagePoint) => void;
+  onDoubleClick?: (event: React.MouseEvent, pagePoint: PagePoint) => void;
 }
 
 interface PageImageState {
@@ -50,7 +49,7 @@ interface PageImageState {
 }
 
 interface ImageHandle {
-  revoke(): void;
+  revoke: () => void;
 }
 
 /**
@@ -76,7 +75,9 @@ function PageSurfaceImpl({
   const [image, setImage] = useState<PageImageState>({ url: null, error: null, loading: true });
   const handleRef = useRef<ImageHandle | null>(null);
   const onImageReadyRef = useRef(onImageReady);
-  onImageReadyRef.current = onImageReady;
+  useEffect(() => {
+    onImageReadyRef.current = onImageReady;
+  });
 
   // The transform of the image the engine will produce for this page.
   const transform = useMemo(
@@ -95,11 +96,14 @@ function PageSurfaceImpl({
     // the new revision is drawn in the worker. Blanking the page here is what
     // made entering and leaving a line edit flash white on slow devices; the
     // old pixels stay until the new, already-decoded ones can replace them.
-    setImage((current) =>
-      current.url === null
-        ? { url: null, error: null, loading: true }
-        : { url: current.url, error: null, loading: false },
-    );
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setImage((current) =>
+        current.url === null
+          ? { url: null, error: null, loading: true }
+          : { url: current.url, error: null, loading: false },
+      );
+    });
     const pending = enginePage.render.image({
       viewport: { kind: "width", width: placement.renderWidth },
       rotation: viewRotation,
@@ -111,15 +115,17 @@ function PageSurfaceImpl({
         const handle = await pending;
         if (cancelled) {
           // The page left the viewport before it was drawn: release it.
-          const { revoke } = await handle.objectUrl();
-          revoke();
+          const released = await handle.objectUrl();
+          released.revoke();
           return;
         }
-        const { url, revoke } = await handle.objectUrl();
+        const result = await handle.objectUrl();
         if (cancelled) {
-          revoke();
+          result.revoke();
           return;
         }
+        const { url } = result;
+        const revoke = () => result.revoke();
         // Decode before publishing the new URL, so the browser swaps from the
         // old bitmap to the new one without ever showing an empty frame.
         const decoded = typeof Image === "undefined" ? null : new Image();
@@ -278,27 +284,3 @@ function PageSurfaceImpl({
 }
 
 export const PageSurface = memo(PageSurfaceImpl);
-
-/** The overlay matrix that maps page points to the image's own pixels. */
-export function overlayMatrix(page: PdfPageInfo, renderWidth: number, rotation: PdfRotation) {
-  return pageTransform(page, {
-    viewport: { kind: "width", width: renderWidth },
-    rotation,
-  });
-}
-
-/** Convert a page box into image-pixel space for drawing in the overlay SVG. */
-export function boxToPixels(
-  transform: ReturnType<typeof overlayMatrix>,
-  box: PageBox,
-): { x: number; y: number; width: number; height: number } {
-  return transform.pageToPixels(box);
-}
-
-/** Convert a quad into an SVG polygon path in image-pixel space. */
-export function quadToPixels(transform: ReturnType<typeof overlayMatrix>, quad: PdfQuad): string {
-  const points = transform.pageToPixels(quad);
-  return `${points.upperLeft.x},${points.upperLeft.y} ${points.upperRight.x},${points.upperRight.y} ${points.lowerRight.x},${points.lowerRight.y} ${points.lowerLeft.x},${points.lowerLeft.y}`;
-}
-
-export type { ToolId, ToolStyle };

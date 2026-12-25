@@ -498,47 +498,47 @@ export interface SessionState {
 export interface DocumentSession {
   readonly store: Store<SessionState>;
   readonly document: PdfDocument;
-  open(): Promise<void>;
+  open: () => Promise<void>;
   /** Ask for a password and try it. Resolves `true` when the document unlocks. */
-  submitPassword(password: string): Promise<boolean>;
-  dismissPassword(): void;
-  setTool(tool: ToolId): void;
-  setToolStyle(patch: Partial<ToolStyle>): void;
-  setZoomMode(mode: ZoomMode): void;
-  setScale(scale: number): void;
-  setPercent(percent: number): void;
-  zoomBy(direction: 1 | -1): void;
-  setCurrentPage(index: number): void;
-  loadMetadata(): Promise<void>;
+  submitPassword: (password: string) => Promise<boolean>;
+  dismissPassword: () => void;
+  setTool: (tool: ToolId) => void;
+  setToolStyle: (patch: Partial<ToolStyle>) => void;
+  setZoomMode: (mode: ZoomMode) => void;
+  setScale: (scale: number) => void;
+  setPercent: (percent: number) => void;
+  zoomBy: (direction: 1 | -1) => void;
+  setCurrentPage: (index: number) => void;
+  loadMetadata: () => Promise<void>;
   /**
    * Clear Info-dictionary metadata, export with a full rewrite and verify the
    * exported bytes. The original file on disk is untouched.
    */
-  sanitizeMetadata(): Promise<void>;
-  refreshPages(): Promise<void>;
-  refreshAnnotations(): Promise<void>;
+  sanitizeMetadata: () => Promise<void>;
+  refreshPages: () => Promise<void>;
+  refreshAnnotations: () => Promise<void>;
   createAnnotation(
     page: PageRef,
     draft: AnnotationDraft,
     options?: { resources?: Partial<Record<string, Uint8Array | Blob>> },
   ): Promise<Annotation | null>;
-  updateAnnotation(page: PageRef, ref: AnnotationRef, patch: unknown): Promise<void>;
-  deleteAnnotation(page: PageRef, ref: AnnotationRef): Promise<void>;
-  duplicateAnnotation(page: PageRef, ref: AnnotationRef): Promise<void>;
-  selectAnnotation(ref: AnnotationRef | null): void;
-  loadForms(): Promise<void>;
-  setFormValue(field: FormField["ref"], value: unknown): Promise<void>;
-  resetForm(): Promise<void>;
+  updateAnnotation: (page: PageRef, ref: AnnotationRef, patch: unknown) => Promise<void>;
+  deleteAnnotation: (page: PageRef, ref: AnnotationRef) => Promise<void>;
+  duplicateAnnotation: (page: PageRef, ref: AnnotationRef) => Promise<void>;
+  selectAnnotation: (ref: AnnotationRef | null) => void;
+  loadForms: () => Promise<void>;
+  setFormValue: (field: FormField["ref"], value: unknown) => Promise<void>;
+  resetForm: () => Promise<void>;
   addRedactionMark(
     mark: Omit<RedactionMark, "ref"> & { quadPoints?: readonly unknown[] },
   ): Promise<void>;
-  removeRedactionMark(ref: AnnotationRef): Promise<void>;
-  clearRedactionMarks(): Promise<void>;
-  applyRedaction(): Promise<string | null>;
-  runSearch(query: string): Promise<void>;
-  clearSearch(): void;
-  stepSearch(direction: 1 | -1): void;
-  setSearchIndex(index: number): void;
+  removeRedactionMark: (ref: AnnotationRef) => Promise<void>;
+  clearRedactionMarks: () => Promise<void>;
+  applyRedaction: () => Promise<string | null>;
+  runSearch: (query: string) => Promise<void>;
+  clearSearch: () => void;
+  stepSearch: (direction: 1 | -1) => void;
+  setSearchIndex: (index: number) => void;
   /**
    * Open a line of existing page text for in-place editing.
    *
@@ -549,9 +549,9 @@ export interface DocumentSession {
    * were. Returns whether the editor is open, so a caller that fails to measure
    * the line leaves it untouched.
    */
-  beginLineEdit(target: TextEditTarget, caret: number): Promise<boolean>;
+  beginLineEdit: (target: TextEditTarget, caret: number) => Promise<boolean>;
   /** The text being typed for the open line. Session state, never a local copy. */
-  setTextEditValue(value: string): void;
+  setTextEditValue: (value: string) => void;
   /**
    * Write the open line's text back into the page content: a free-text
    * appearance carrying it is flattened at the line's measured origin, in the
@@ -561,32 +561,32 @@ export interface DocumentSession {
    * Also the safety net for every path that could otherwise abandon a half
    * written line: saving, closing the session, unmounting the workspace.
    */
-  commitLineEdit(): Promise<boolean>;
+  commitLineEdit: () => Promise<boolean>;
   /**
    * Save this document in the app's own library (this browser, this device).
    * The file on disk is never touched; the destination is always named in the
    * status the user sees afterwards.
    */
-  saveToLibrary(): Promise<void>;
+  saveToLibrary: () => Promise<void>;
   /**
    * Save over the original file on disk when this document was opened from one
    * and the browser can write to it; otherwise explain what is missing.
    */
-  saveToDisk(): Promise<void>;
+  saveToDisk: () => Promise<void>;
   /** Export a copy as a download, leaving the original file untouched. */
-  save(intent?: SaveIntent): Promise<void>;
-  rotatePages(refs: readonly PageRef[], rotation: number): Promise<void>;
-  deletePages(refs: readonly PageRef[]): Promise<void>;
-  duplicatePages(refs: readonly PageRef[]): Promise<void>;
-  reorderPages(refs: readonly PageRef[], position: unknown): Promise<void>;
-  insertBlankPage(size: { width: number; height: number }): Promise<void>;
-  insertFromBytes(bytes: Uint8Array, fileName: string): Promise<void>;
-  extractPages(refs: readonly PageRef[]): Promise<void>;
-  undo(): Promise<void>;
-  redo(): Promise<void>;
-  close(): Promise<void>;
+  save: (intent?: SaveIntent) => Promise<void>;
+  rotatePages: (refs: readonly PageRef[], rotation: number) => Promise<void>;
+  deletePages: (refs: readonly PageRef[]) => Promise<void>;
+  duplicatePages: (refs: readonly PageRef[]) => Promise<void>;
+  reorderPages: (refs: readonly PageRef[], position: unknown) => Promise<void>;
+  insertBlankPage: (size: { width: number; height: number }) => Promise<void>;
+  insertFromBytes: (bytes: Uint8Array, fileName: string) => Promise<void>;
+  extractPages: (refs: readonly PageRef[]) => Promise<void>;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  close: () => Promise<void>;
   /** Update the zoom mode after the container size changes. */
-  applyFit(container: { width: number; height: number }): void;
+  applyFit: (container: { width: number; height: number }) => void;
 }
 
 interface SessionOptions {
@@ -1779,7 +1779,6 @@ export function createSession(options: SessionOptions): DocumentSession {
         await syncPages();
         bumpAllPages();
         syncHistory();
-        fileName;
       } catch (error) {
         fail(error);
       } finally {

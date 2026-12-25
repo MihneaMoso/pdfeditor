@@ -15,7 +15,7 @@ import { pickPdfFiles } from "../../lib/download.ts";
 
 export interface PageOrganizerProps {
   session: DocumentSession;
-  onGoToPage(index: number): void;
+  onGoToPage: (index: number) => void;
   compact?: boolean;
 }
 

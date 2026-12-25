@@ -2,21 +2,27 @@
  * Small behaviour hooks shared by the workspace.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 /** Subscribe to a CSS media query. */
 export function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() =>
-    typeof window === "undefined" ? false : window.matchMedia(query).matches,
+  return useSyncExternalStore(
+    (notify) => {
+      if (typeof window === "undefined") return () => undefined;
+      const list = window.matchMedia(query);
+      list.addEventListener("change", notify);
+      return () => list.removeEventListener("change", notify);
+    },
+    () => (typeof window === "undefined" ? false : window.matchMedia(query).matches),
+    () => false,
   );
-  useEffect(() => {
-    const list = window.matchMedia(query);
-    const onChange = (event: MediaQueryListEvent): void => setMatches(event.matches);
-    setMatches(list.matches);
-    list.addEventListener("change", onChange);
-    return () => list.removeEventListener("change", onChange);
-  }, [query]);
-  return matches;
 }
 
 export function useIsTouchLayout(): boolean {
@@ -133,7 +139,9 @@ export function useDebouncedCallback<A extends unknown[]>(
 ): (...args: A) => void {
   const timer = useRef<number | null>(null);
   const latest = useRef(fn);
-  latest.current = fn;
+  useEffect(() => {
+    latest.current = fn;
+  });
   useEffect(
     () => () => {
       if (timer.current !== null) clearTimeout(timer.current);

@@ -55,7 +55,7 @@ const GROUPS: Array<{ title: string; items: Array<[string, string]> }> = [
 ];
 
 export interface ShortcutsDialogProps {
-  onClose(): void;
+  onClose: () => void;
 }
 
 export function ShortcutsDialog({ onClose }: ShortcutsDialogProps) {

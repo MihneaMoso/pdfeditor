@@ -7,7 +7,8 @@
  */
 
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import { ICONS, type IconProps } from "./icons.tsx";
+import { ICONS } from "./icon-set.ts";
+import type { IconProps } from "./icons.tsx";
 
 type ButtonVariant = "default" | "primary" | "danger" | "ghost";
 
@@ -89,7 +90,7 @@ export interface SegmentedOption<T extends string> {
 export interface SegmentedProps<T extends string> {
   options: readonly SegmentedOption<T>[];
   value: T;
-  onChange(value: T): void;
+  onChange: (value: T) => void;
   label: string;
 }
 
@@ -120,7 +121,7 @@ export function Segmented<T extends string>({
 export interface ColorSwatchesProps {
   value: string | null;
   colors: readonly string[];
-  onChange(color: string | null): void;
+  onChange: (color: string | null) => void;
   allowNone?: boolean;
   label: string;
 }

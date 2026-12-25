@@ -1534,6 +1534,7 @@
   pointer-events: none;
   user-select: none;
   white-space: pre;
+  -webkit-text-fill-color: currentcolor;
 }
 
 .text-edit textarea {
@@ -1550,6 +1551,8 @@
   appearance: none;
   color: #1a1712;
   -webkit-text-fill-color: currentcolor;
+  color-scheme: only light;
+  forced-color-adjust: none;
   font-family: Helvetica, Arial, sans-serif;
   caret-color: currentcolor;
 }

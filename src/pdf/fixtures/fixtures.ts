@@ -64,7 +64,7 @@ function buildFixture(options: FixtureOptions): Uint8Array {
   options.pages.forEach((spec, index) => {
     const pageNum = writer.reserve();
     const contentNum = writer.reserve();
-    const stream = writer.setStream(
+    writer.setStream(
       contentNum,
       {
         Type: new PdfName("XObject"),
@@ -80,7 +80,6 @@ function buildFixture(options: FixtureOptions): Uint8Array {
       },
       encoder.encode(spec.content),
     );
-    stream;
 
     const pageDict: PdfDict = {
       Type: new PdfName("Page"),
@@ -608,9 +607,6 @@ ET`),
 /* ------------------------------------------------------------------ */
 
 export function createAnnotatedPdf(): Uint8Array {
-  const page: PageSpec & {} = { width: 612, height: 792, content: "" };
-  page;
-
   const writer = new PdfWriter();
   const catalog = writer.reserve();
   const pagesTree = writer.reserve();

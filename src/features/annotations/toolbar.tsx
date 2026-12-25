@@ -11,7 +11,7 @@ import { useStore } from "../../lib/store.ts";
 import type { DocumentSession } from "../documents/session.ts";
 import { TOOLS, type ToolId } from "./tools.ts";
 import { Properties } from "./properties.tsx";
-import { ICONS } from "../../components/ui/icons.tsx";
+import { ICONS } from "../../components/ui/icon-set.ts";
 
 const TOOL_ICON: Record<ToolId, keyof typeof ICONS> = {
   select: "select",

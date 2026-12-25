@@ -231,7 +231,7 @@ describe("forms", () => {
     const { fields: after } = (await doc.engineDocument.forms.list()) as {
       fields: Array<{ name: string; value?: unknown }>;
     };
-    expect(String(after.find((field) => field.name === "full_name")?.value ?? "")).toBe("");
+    expect(after.find((field) => field.name === "full_name")?.value ?? "").toBe("");
     await doc.close();
   }, 120_000);
 });

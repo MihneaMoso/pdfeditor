@@ -11,7 +11,7 @@ import { useEffect } from "react";
 import { useStore } from "../../lib/store.ts";
 import type { DocumentSession } from "../documents/session.ts";
 import { Badge, Button } from "../../components/ui/controls.tsx";
-import { choiceFieldValue, fieldChecked, fieldOptions, fieldValueText } from "./form-widget.tsx";
+import { choiceFieldValue, fieldChecked, fieldOptions, fieldValueText } from "./form-values.ts";
 
 const KIND_LABELS: Record<string, string> = {
   text: "Text",

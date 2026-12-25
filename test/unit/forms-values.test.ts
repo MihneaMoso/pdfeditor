@@ -10,7 +10,7 @@ import {
   fieldChecked,
   fieldOptions,
   fieldValueText,
-} from "../../src/features/forms/form-widget.tsx";
+} from "../../src/features/forms/form-values.ts";
 
 describe("form field helpers", () => {
   it("writes combobox values as value and listbox choices as selectedValues", () => {

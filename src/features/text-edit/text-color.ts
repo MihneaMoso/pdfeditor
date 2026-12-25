@@ -100,35 +100,53 @@ export function sampleInkColorFromRaster(
   if (sorted.length < MIN_PIXELS) return null;
   const darkest = sorted[0] ?? 0;
   const brightest = sorted[sorted.length - 1] ?? 0;
-  const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
   if (brightest - darkest < MIN_CONTRAST) return null;
 
-  // Light paper with dark ink is the common case; the reverse (dark artwork,
-  // inverted scans) is handled by sampling the bright end instead.
-  const pickDark = median >= 140;
-  let red = 0;
-  let green = 0;
-  let blue = 0;
-  let picked = 0;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const index = y * width + x;
-      const value = luminance[index] ?? Number.NaN;
-      if (Number.isNaN(value)) continue;
-      const inCluster = pickDark
-        ? value <= darkest + CLUSTER_SPREAD
-        : value >= brightest - CLUSTER_SPREAD;
-      if (!inCluster) continue;
-      const offset = (top + y) * raster.stride + (left + x) * 4;
-      red += bytes[offset] ?? 0;
-      green += bytes[offset + 1] ?? 0;
-      blue += bytes[offset + 2] ?? 0;
-      picked++;
+  // The ink is the minority of the rect: the glyph strokes are thin over the
+  // line's background. Comparing the two ends directly, rather than assuming
+  // light paper, keeps the text's own colour on mid-tone and coloured
+  // backgrounds — where the old "darkest on light paper" guess picked the
+  // background instead and painted the replacement in that same colour.
+  const cluster = (pickDark: boolean) => {
+    let red = 0;
+    let green = 0;
+    let blue = 0;
+    let count = 0;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const index = y * width + x;
+        const value = luminance[index] ?? Number.NaN;
+        if (Number.isNaN(value)) continue;
+        const inCluster = pickDark
+          ? value <= darkest + CLUSTER_SPREAD
+          : value >= brightest - CLUSTER_SPREAD;
+        if (!inCluster) continue;
+        const offset = (top + y) * raster.stride + (left + x) * 4;
+        red += bytes[offset] ?? 0;
+        green += bytes[offset + 1] ?? 0;
+        blue += bytes[offset + 2] ?? 0;
+        count++;
+      }
     }
-  }
-  if (picked < MIN_PIXELS) return null;
+    return { red, green, blue, count };
+  };
+  const dark = cluster(true);
+  const bright = cluster(false);
+  // Fewer pixels means ink; a tie (a very tight box around heavy glyphs) falls
+  // back to the end farther from the rect's median, which is the background.
+  const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
+  const darkDistance = Math.abs(darkest - median);
+  const brightDistance = Math.abs(brightest - median);
+  const darkValid = dark.count >= MIN_PIXELS;
+  const brightValid = bright.count >= MIN_PIXELS;
+  if (!darkValid && !brightValid) return null;
+  let picked: typeof dark;
+  if (!brightValid) picked = dark;
+  else if (!darkValid) picked = bright;
+  else if (dark.count !== bright.count) picked = dark.count < bright.count ? dark : bright;
+  else picked = darkDistance >= brightDistance ? dark : bright;
 
-  return `#${toHex(red / picked)}${toHex(green / picked)}${toHex(blue / picked)}`;
+  return `#${toHex(picked.red / picked.count)}${toHex(picked.green / picked.count)}${toHex(picked.blue / picked.count)}`;
 }
 
 /**
@@ -200,6 +218,48 @@ export async function readInkColors(
     });
   } catch {
     return runs.map(() => null);
+  }
+}
+
+/**
+ * The mean luminance (0–255) of the page inside `rect`, or `null` when the
+ * area cannot be rendered or has no opaque pixels. Used to choose a readable
+ * default ink for new text on a dark or coloured page.
+ */
+export async function readAreaLuminance(
+  document: PdfDocument,
+  page: PageRef,
+  rect: PageBox,
+  size: PageSize,
+): Promise<number | null> {
+  if (rect.width <= 0 || rect.height <= 0 || size.width <= 0 || size.height <= 0) return null;
+  const pad = Math.max(2, Math.min(rect.width, rect.height) * 0.1);
+  const left = Math.max(0, rect.x - pad);
+  const top = Math.max(0, rect.y - pad);
+  const right = Math.min(size.width, rect.x + rect.width + pad);
+  const bottom = Math.min(size.height, rect.y + rect.height + pad);
+  const area: PageBox = { x: left, y: top, width: right - left, height: bottom - top };
+  if (area.width <= 0 || area.height <= 0) return null;
+  const width = Math.max(16, Math.min(256, Math.round(area.width)));
+  try {
+    const raster = await document.renderRaster(page, width, area);
+    const bytes = new Uint8Array(raster.data);
+    let total = 0;
+    let count = 0;
+    for (let y = 0; y < raster.height; y++) {
+      for (let x = 0; x < raster.width; x++) {
+        const offset = y * raster.stride + x * 4;
+        if ((bytes[offset + 3] ?? 255) < 128) continue;
+        total +=
+          0.2126 * (bytes[offset] ?? 0) +
+          0.7152 * (bytes[offset + 1] ?? 0) +
+          0.0722 * (bytes[offset + 2] ?? 0);
+        count++;
+      }
+    }
+    return count === 0 ? null : total / count;
+  } catch {
+    return null;
   }
 }
 

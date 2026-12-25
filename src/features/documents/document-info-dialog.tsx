@@ -18,7 +18,7 @@ import type { PdfDocumentMetadata } from "../../pdf/engine/types.ts";
 
 export interface DocumentInfoDialogProps {
   session: DocumentSession;
-  onClose(): void;
+  onClose: () => void;
 }
 
 export function DocumentInfoDialog({ session, onClose }: DocumentInfoDialogProps) {

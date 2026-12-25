@@ -84,8 +84,13 @@ export function sanitizeFileName(name: string, fallback = "document"): string {
   // Strip control characters, Windows-hostile punctuation and path separators,
   // then drop leading dots and whitespace so `../../x` cannot escape the
   // download directory.
-  const cleaned = name
-    .replace(/[\u0000-\u001f\u007f"*/:<>?\\|]+/g, "")
+  const cleaned = Array.from(name)
+    .filter((character) => {
+      const code = character.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join("")
+    .replace(/["*/:<>?\\|]+/g, "")
     .replace(/^[.\s]+/, "")
     .replace(/\s+/g, " ")
     .trim()

@@ -27,18 +27,18 @@ export interface WorkspaceState {
 
 export interface Workspace {
   readonly store: Store<WorkspaceState>;
-  active(): DocumentSession | null;
-  openPanel(id: PanelId | null): void;
-  setTheme(theme: "light" | "dark"): void;
-  setNotice(notice: WorkspaceState["notice"]): void;
-  setError(error: WorkspaceState["error"]): void;
-  add(session: DocumentSession): void;
-  activate(id: string): void;
+  active: () => DocumentSession | null;
+  openPanel: (id: PanelId | null) => void;
+  setTheme: (theme: "light" | "dark") => void;
+  setNotice: (notice: WorkspaceState["notice"]) => void;
+  setError: (error: WorkspaceState["error"]) => void;
+  add: (session: DocumentSession) => void;
+  activate: (id: string) => void;
   /** Leave the editor for the home screen. Open documents stay open. */
-  goHome(): void;
-  requestClose(id: string): void;
-  resolveClose(confirmed: boolean): Promise<void>;
-  toggleShortcuts(show?: boolean): void;
+  goHome: () => void;
+  requestClose: (id: string) => void;
+  resolveClose: (confirmed: boolean) => Promise<void>;
+  toggleShortcuts: (show?: boolean) => void;
 }
 
 export function createWorkspace(): Workspace {

@@ -8,14 +8,14 @@
 
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { Button, IconButton } from "./controls.tsx";
-import { ICONS } from "./icons.tsx";
+import { ICONS } from "./icon-set.ts";
 
 export interface DialogProps {
   title: string;
   description?: ReactNode;
   children?: ReactNode;
   footer?: ReactNode;
-  onClose(): void;
+  onClose: () => void;
   /** Refuse to close on backdrop click or Escape (destructive confirmations). */
   persistent?: boolean;
   width?: number;
@@ -40,15 +40,19 @@ export function Dialog({
 }: DialogProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   // Focus moves into the dialog once on mount and returns to the opener only
   // when the dialog unmounts. Inline onClose callbacks must not retrigger this.
   useEffect(() => {
     const restore = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
-    panel?.querySelector<HTMLElement>("[data-autofocus]")?.focus() ??
-      panel?.querySelector<HTMLElement>("button, [href], input, select, textarea")?.focus();
+    const target =
+      panel?.querySelector<HTMLElement>("[data-autofocus]") ??
+      panel?.querySelector<HTMLElement>("button, [href], input, select, textarea");
+    target?.focus();
     return () => {
       restore?.focus?.();
     };
@@ -112,8 +116,8 @@ export interface ConfirmDialogProps {
   confirmLabel: string;
   cancelLabel?: string;
   danger?: boolean;
-  onConfirm(): void;
-  onCancel(): void;
+  onConfirm: () => void;
+  onCancel: () => void;
   children: ReactNode;
 }
 

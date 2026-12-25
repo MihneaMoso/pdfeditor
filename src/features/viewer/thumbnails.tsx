@@ -23,11 +23,11 @@ interface ThumbnailProps {
   selected: boolean;
   over: boolean;
   draggable: boolean;
-  onActivate(index: number): void;
-  onDragStart(index: number): void;
-  onDragOver(index: number): void;
-  onDragLeave(): void;
-  onDrop(index: number): void;
+  onActivate: (index: number) => void;
+  onDragStart: (index: number) => void;
+  onDragOver: (index: number) => void;
+  onDragLeave: () => void;
+  onDrop: (index: number) => void;
 }
 
 function ThumbnailImpl({
@@ -45,7 +45,7 @@ function ThumbnailImpl({
   onDrop,
 }: ThumbnailProps) {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
-  const [nearby, setNearby] = useState(false);
+  const [nearby, setNearby] = useState(() => typeof IntersectionObserver === "undefined");
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,10 +55,6 @@ function ThumbnailImpl({
     if (nearby) return;
     const node = buttonRef.current;
     if (node === null) return;
-    if (typeof IntersectionObserver === "undefined") {
-      setNearby(true);
-      return;
-    }
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -76,8 +72,11 @@ function ThumbnailImpl({
     if (!nearby) return;
     let cancelled = false;
     let revoke: (() => void) | null = null;
-    setError(null);
-    setUrl(null);
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setError(null);
+      setUrl(null);
+    });
     void (async () => {
       try {
         const handle = await pdfDocument.page(page.ref).render.image({
@@ -87,8 +86,8 @@ function ThumbnailImpl({
           rotation: page.rotation as 0 | 90 | 180 | 270,
         });
         if (cancelled) {
-          const { revoke: release } = await handle.objectUrl();
-          release();
+          const released = await handle.objectUrl();
+          released.revoke();
           return;
         }
         const result = await handle.objectUrl();
@@ -96,7 +95,7 @@ function ThumbnailImpl({
           result.revoke();
           return;
         }
-        revoke = result.revoke;
+        revoke = () => result.revoke();
         setUrl(result.url);
       } catch {
         if (!cancelled) setError("Preview unavailable");
@@ -150,7 +149,7 @@ const Thumbnail = memo(ThumbnailImpl);
 
 export interface ThumbnailStripProps {
   session: import("../documents/session.ts").DocumentSession;
-  onOpenPage(index: number): void;
+  onOpenPage: (index: number) => void;
   /** Selection mode for the page organizer. */
   selectionMode?: boolean;
   selected?: Set<number>;
@@ -184,14 +183,16 @@ export function ThumbnailStrip({
     draggable,
     onReorder,
   });
-  behaviorRef.current = {
-    selectionMode,
-    selected,
-    onToggleSelect,
-    onOpenPage,
-    draggable,
-    onReorder,
-  };
+  useEffect(() => {
+    behaviorRef.current = {
+      selectionMode,
+      selected,
+      onToggleSelect,
+      onOpenPage,
+      draggable,
+      onReorder,
+    };
+  });
 
   const activate = useCallback((index: number) => {
     const current = behaviorRef.current;

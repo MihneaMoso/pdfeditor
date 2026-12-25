@@ -204,7 +204,7 @@ await step("reopen export and verify changes", async () => {
 await step("undo + redo a fresh annotation", async () => {
   const scratch = await open("simple");
   const scratchPage = (await scratch.listPages())[0];
-  const { annotation } = await scratch.page(scratchPage.ref).annotations.create({
+  await scratch.page(scratchPage.ref).annotations.create({
     subtype: "square",
     box: { x: 400, y: 300, width: 80, height: 40 },
     color: "#123456",
@@ -217,7 +217,7 @@ await step("undo + redo a fresh annotation", async () => {
   const afterUndo = await scratch.page(scratchPage.ref).annotations.list();
   if (afterUndo.annotations.length !== 0) throw new Error("undo did not remove the annotation");
   if (undone?.undoable !== true) throw new Error("undo reported a non-undoable change");
-  const redone = await scratch.redo();
+  await scratch.redo();
   const afterRedo = await scratch.page(scratchPage.ref).annotations.list();
   if (afterRedo.annotations.length !== 1) throw new Error("redo did not restore the annotation");
   await scratch.close();

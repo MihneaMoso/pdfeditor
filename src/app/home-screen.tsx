@@ -7,19 +7,19 @@
  */
 
 import { Button, IconButton } from "../components/ui/controls.tsx";
-import { ICONS } from "../components/ui/icons.tsx";
+import { ICONS } from "../components/ui/icon-set.ts";
 import type { Workspace } from "../features/documents/workspace.ts";
 import { useStore } from "../lib/store.ts";
-import type { DocumentOpening } from "./parts.tsx";
+import type { DocumentOpening } from "./document-opening.tsx";
 
 export interface HomeScreenProps {
   workspace: Workspace;
   opening: DocumentOpening;
   libraryDocs: readonly { id: string; fileName: string; savedAt: number }[];
-  openFromLibrary(id: string): Promise<void>;
-  removeFromLibrary(id: string): Promise<void>;
-  openSample(): Promise<void>;
-  savedAgo(savedAt: number): string;
+  openFromLibrary: (id: string) => Promise<void>;
+  removeFromLibrary: (id: string) => Promise<void>;
+  openSample: () => Promise<void>;
+  savedAgo: (savedAt: number) => string;
   mobile: boolean;
 }
 

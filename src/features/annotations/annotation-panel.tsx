@@ -32,7 +32,7 @@ const KIND_LABELS: Record<string, string> = {
 
 export interface AnnotationPanelProps {
   session: DocumentSession;
-  onGoToPage(index: number): void;
+  onGoToPage: (index: number) => void;
 }
 
 export function AnnotationPanel({ session, onGoToPage }: AnnotationPanelProps) {

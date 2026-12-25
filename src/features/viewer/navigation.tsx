@@ -2,7 +2,7 @@
  * Page navigation and zoom controls.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { useStore } from "../../lib/store.ts";
 import type { DocumentSession } from "../documents/session.ts";
@@ -24,11 +24,10 @@ export interface NavigationProps {
 
 export function Navigation({ session, compact = false }: NavigationProps) {
   const state = useStore(session.store, (value) => value);
-  const [pageInput, setPageInput] = useState(String(state.currentPage + 1));
-
-  useEffect(() => {
-    setPageInput(String(state.currentPage + 1));
-  }, [state.currentPage]);
+  // A half-typed page number lives in `draft`; when there is none, the field
+  // follows the session's current page, including when it changes elsewhere.
+  const [draft, setDraft] = useState<string | null>(null);
+  const pageInput = draft ?? String(state.currentPage + 1);
 
   const pageCount = state.pages.length;
   const percent = scaleToPercent(state.scale);
@@ -36,7 +35,7 @@ export function Navigation({ session, compact = false }: NavigationProps) {
   const commitPageInput = (): void => {
     const value = Number.parseInt(pageInput, 10);
     if (Number.isFinite(value)) session.setCurrentPage(value - 1);
-    else setPageInput(String(state.currentPage + 1));
+    setDraft(null);
   };
 
   return (
@@ -55,7 +54,7 @@ export function Navigation({ session, compact = false }: NavigationProps) {
             className="nav__page-input"
             value={pageInput}
             inputMode="numeric"
-            onChange={(event) => setPageInput(event.target.value.replace(/[^0-9]/g, ""))}
+            onChange={(event) => setDraft(event.target.value.replace(/[^0-9]/g, ""))}
             onBlur={commitPageInput}
             onKeyDown={(event) => {
               if (event.key === "Enter") commitPageInput();

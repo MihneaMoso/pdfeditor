@@ -15,17 +15,17 @@ export interface FilePickerOptions {
 }
 
 export interface FileSystemWritableLike {
-  write(data: ArrayBuffer | Blob | string): Promise<void>;
-  close(): Promise<void>;
+  write: (data: ArrayBuffer | Blob | string) => Promise<void>;
+  close: () => Promise<void>;
 }
 
 export interface FileSystemFileHandleLike {
   readonly name: string;
   readonly kind: "file";
-  getFile(): Promise<File>;
-  queryPermission(options?: FilePickerOptions): Promise<PermissionState>;
-  requestPermission(options?: FilePickerOptions): Promise<PermissionState>;
-  createWritable(): Promise<FileSystemWritableLike>;
+  getFile: () => Promise<File>;
+  queryPermission: (options?: FilePickerOptions) => Promise<PermissionState>;
+  requestPermission: (options?: FilePickerOptions) => Promise<PermissionState>;
+  createWritable: () => Promise<FileSystemWritableLike>;
 }
 
 export type DiskHandle = FileSystemFileHandleLike;

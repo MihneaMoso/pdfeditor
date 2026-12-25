@@ -11,7 +11,8 @@ import { useStore } from "../lib/store.ts";
 import type { Workspace } from "../features/documents/workspace.ts";
 import { IconButton } from "../components/ui/controls.tsx";
 import { PdfError } from "../pdf/engine/errors.ts";
-import { DocumentOverlays, useDocumentOpening, useLibraryWhenIdle } from "./parts.tsx";
+import { DocumentOverlays } from "./parts.tsx";
+import { useDocumentOpening, useLibraryWhenIdle } from "./document-opening.tsx";
 import { Editor } from "./editor.tsx";
 import { HomeScreen } from "./home-screen.tsx";
 

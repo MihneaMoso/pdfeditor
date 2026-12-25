@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button, IconButton } from "../components/ui/controls.tsx";
-import { ICONS } from "../components/ui/icons.tsx";
+import { ICONS } from "../components/ui/icon-set.ts";
 import { DocumentTabs } from "../features/documents/document-tabs.tsx";
 import type { DocumentSession } from "../features/documents/session.ts";
 import type { PanelId, Workspace } from "../features/documents/workspace.ts";
@@ -20,13 +20,9 @@ import { Navigation } from "../features/viewer/navigation.tsx";
 import { PdfStage } from "../features/viewer/pdf-stage.tsx";
 import { scaleToPercent } from "../features/viewer/zoom.ts";
 import { useStore } from "../lib/store.ts";
-import {
-  PANEL_SECTIONS,
-  PanelBody,
-  SaveDestinations,
-  UndoRedo,
-  type DocumentOpening,
-} from "./parts.tsx";
+import { PANEL_SECTIONS } from "./sections.ts";
+import { PanelBody, SaveDestinations, UndoRedo } from "./parts.tsx";
+import type { DocumentOpening } from "./document-opening.tsx";
 
 export interface EditorProps {
   workspace: Workspace;
@@ -34,7 +30,7 @@ export interface EditorProps {
   opening: DocumentOpening;
   mobile: boolean;
   infoOpen: boolean;
-  onOpenInfo(): void;
+  onOpenInfo: () => void;
 }
 
 export function Editor({ workspace, session, opening, mobile, infoOpen, onOpenInfo }: EditorProps) {
@@ -353,10 +349,12 @@ function SaveControl({ session, mobile }: { session: DocumentSession; mobile: bo
 }
 
 /** The phone save sheet: a native modal dialog in the top layer. */
-function MobileSaveSheet({ session, onClose }: { session: DocumentSession; onClose(): void }) {
+function MobileSaveSheet({ session, onClose }: { session: DocumentSession; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     const node = dialogRef.current;
@@ -395,10 +393,10 @@ function MobileSaveSheet({ session, onClose }: { session: DocumentSession; onClo
 
 interface SheetBodyProps {
   title: string;
-  onClose(): void;
+  onClose: () => void;
   session: DocumentSession;
   section: PanelId;
-  goToPage(index: number): void;
+  goToPage: (index: number) => void;
 }
 
 function MobileSheetBody({ title, onClose, session, section, goToPage }: SheetBodyProps) {
@@ -419,7 +417,9 @@ function MobileSheetBody({ title, onClose, session, section, goToPage }: SheetBo
 function MobilePanelSheet({ title, onClose, session, section, goToPage }: SheetBodyProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     const node = dialogRef.current;
