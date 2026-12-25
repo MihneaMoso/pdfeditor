@@ -1478,6 +1478,31 @@ function TextLineEditor({
       onPointerDown={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
     >
+      {/*
+        The line's own text, painted by a plain element at the line's own
+        geometry and ink. The textarea on top is an input layer whose glyphs
+        are transparent, so the text the user sees never depends on how a
+        phone browser paints a focused form control: some browsers recolour or
+        drop textarea text on a white page (dark mode, forced colours, old
+        WebKit), which made the line vanish. The caret is still the textarea's,
+        in the line's own ink, and the text stays fully editable and selectable.
+      */}
+      <span
+        className="text-edit__ink"
+        aria-hidden="true"
+        style={{
+          fontSize: `${fontPx}px`,
+          lineHeight: `${lineHeightPx}px`,
+          color: ink,
+          WebkitTextFillColor: ink,
+          fontFamily: face.fontFamily,
+          fontWeight: face.fontWeight,
+          fontStyle: face.fontStyle,
+          letterSpacing: `${letterSpacingPx}px`,
+        }}
+      >
+        {draft}
+      </span>
       <textarea
         ref={areaRef}
         aria-label={`Edit text on page ${target.pageIndex + 1}`}
@@ -1497,8 +1522,10 @@ function TextLineEditor({
         style={{
           fontSize: `${fontPx}px`,
           lineHeight: `${lineHeightPx}px`,
-          color: ink,
-          WebkitTextFillColor: ink,
+          // Transparent glyphs: `.text-edit__ink` paints the visible text. The
+          // caret keeps the line's own ink colour.
+          color: "transparent",
+          WebkitTextFillColor: "transparent",
           caretColor: ink,
           colorScheme: "only light",
           forcedColorAdjust: "none",

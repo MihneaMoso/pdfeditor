@@ -50,6 +50,13 @@ const CLUSTER_SPREAD = 8;
 /** Below this, the region has no text to sample. */
 const MIN_CONTRAST = 30;
 
+/**
+ * Ink and background must differ by at least this much luminance to be useful.
+ * A sample closer than this is unreliable: writing text in it would vanish
+ * against the page behind it.
+ */
+const MIN_INK_SEPARATION = 40;
+
 /** Fewer than this many pixels is noise, not a stroke. */
 const MIN_PIXELS = 6;
 
@@ -180,10 +187,27 @@ export function sampleLineColorsFromRaster(
 
   const hex = (cluster: typeof dark): string =>
     `#${toHex(cluster.red / cluster.count)}${toHex(cluster.green / cluster.count)}${toHex(cluster.blue / cluster.count)}`;
-  return {
-    ink: hex(picked),
-    background: other.count >= MIN_PIXELS ? hex(other) : null,
+  const luminanceOf = (hexColor: string): number => {
+    const red = parseInt(hexColor.slice(1, 3), 16);
+    const green = parseInt(hexColor.slice(3, 5), 16);
+    const blue = parseInt(hexColor.slice(5, 7), 16);
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
   };
+  const inkHex = hex(picked);
+  const background = other.count >= MIN_PIXELS ? hex(other) : null;
+  // Never hand back ink that is as light (or as dark) as the page behind it:
+  // that is the sample failing, and writing it would make the edited line
+  // vanish. Fall back to the readable ink for that background instead.
+  const inkLuminance = luminanceOf(inkHex);
+  const backgroundLuminance = background === null ? null : luminanceOf(background);
+  let ink = inkHex;
+  if (backgroundLuminance === null) {
+    // The redaction over the line will fill white, so light ink would vanish.
+    if (inkLuminance > 200) ink = "#1a1712";
+  } else if (Math.abs(inkLuminance - backgroundLuminance) < MIN_INK_SEPARATION) {
+    ink = backgroundLuminance < 128 ? "#ffffff" : "#1a1712";
+  }
+  return { ink, background };
 }
 
 /**

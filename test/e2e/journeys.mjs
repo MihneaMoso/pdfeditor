@@ -1194,11 +1194,16 @@ journey("edit and save on the phone layout", async (page) => {
   await editor.waitFor({ timeout: 30_000 });
   const look = await editor.evaluate((element) => {
     const style = getComputedStyle(element);
+    const inkElement = element.closest(".text-edit")?.querySelector(".text-edit__ink");
+    const ink = inkElement instanceof Element ? getComputedStyle(inkElement) : null;
     return {
       size: parseFloat(style.fontSize),
       family: style.fontFamily,
-      color: style.color,
-      fill: style.webkitTextFillColor,
+      color: ink?.color ?? "",
+      fill: ink?.webkitTextFillColor ?? "",
+      caret: style.caretColor,
+      inputColor: style.color,
+      inputFill: style.webkitTextFillColor,
       scheme: style.colorScheme,
       forced: style.forcedColorAdjust,
     };
@@ -1211,6 +1216,17 @@ journey("edit and save on the phone layout", async (page) => {
   }
   if (look.fill !== look.color) {
     throw new Error(`the phone editor fill ${look.fill} disagrees with its ink ${look.color}`);
+  }
+  if (look.caret !== look.color) {
+    throw new Error(`the phone editor caret ${look.caret} disagrees with its ink ${look.color}`);
+  }
+  // The textarea is only the input layer: its own glyphs must stay transparent
+  // so a browser that recolours form controls cannot paint over the line.
+  const transparent = (value) => value === "rgba(0, 0, 0, 0)" || value === "transparent";
+  if (!transparent(look.inputColor) || !transparent(look.inputFill)) {
+    throw new Error(
+      `the phone editor's input layer paints ${look.inputColor}/${look.inputFill} over the line`,
+    );
   }
   if (!/\bonly\b/.test(look.scheme) || !/\blight\b/.test(look.scheme)) {
     throw new Error(`the phone editor does not pin its colour scheme: ${look.scheme}`);

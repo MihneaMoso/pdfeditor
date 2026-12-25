@@ -1537,7 +1537,26 @@
   -webkit-text-fill-color: currentcolor;
 }
 
+/* The visible line: plain text, painted in the line's own ink at its own
+   geometry. It is not a form control, so no browser dark-mode or forced-colour
+   rule can recolour it away from the page's white paper. */
+.text-edit__ink {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  white-space: pre;
+  overflow: visible;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  color-scheme: only light;
+  forced-color-adjust: none;
+  -webkit-text-fill-color: currentcolor;
+}
+
 .text-edit textarea {
+  position: relative;
   display: block;
   width: 100%;
   height: 100%;
@@ -1549,8 +1568,10 @@
   background-color: rgba(255, 255, 255, 0);
   -webkit-appearance: none;
   appearance: none;
-  color: #1a1712;
-  -webkit-text-fill-color: currentcolor;
+  /* The glyphs are painted by `.text-edit__ink`; this layer only owns the
+     caret and the input. Its own text must stay invisible on every browser. */
+  color: transparent;
+  -webkit-text-fill-color: transparent;
   color-scheme: only light;
   forced-color-adjust: none;
   font-family: Helvetica, Arial, sans-serif;
