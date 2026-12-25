@@ -20,7 +20,9 @@ import { normalizeError, PdfError, type PdfErrorCode } from "../../pdf/engine/er
 import type { AppliedRegion } from "../redaction/redaction-verification.ts";
 import type {
   PageBox,
+  PagePoint,
   PdfDocumentMetadata,
+  PdfFontInfo,
   PdfPageInfo,
   PdfSearchMatch,
 } from "../../pdf/engine/types.ts";
@@ -28,11 +30,18 @@ import type { PdfDocument } from "../../pdf/engine/pdf-engine-adapter.ts";
 import { decideSaveMode, type SaveIntent } from "../../pdf/serialization/save-mode.ts";
 import { readTextInRect, verifyRedactedOutput } from "../redaction/redaction-verification.ts";
 import {
+  replacementReadArea,
+  replacementsAfter,
   verifyTextReplacementsOutput,
   type TextReplacement,
 } from "../text-edit/text-edit-verification.ts";
-import { FALLBACK_METRICS, measureLine } from "../text-edit/line-metrics.ts";
-import { readInkColor } from "../text-edit/text-color.ts";
+import {
+  FALLBACK_METRICS,
+  measureLineRuns,
+  type ObservedLineRun,
+} from "../text-edit/line-metrics.ts";
+import { mapTextToRuns, type RunFormat, type StyledSourceRun } from "../text-edit/line-style.ts";
+import { readInkColors } from "../text-edit/text-color.ts";
 import { verifySanitizedOutput } from "./metadata-verification.ts";
 import { downloadBytes, withSuffix } from "../../lib/download.ts";
 import { canWriteHandle, writeToHandle, type DiskHandle } from "./disk-file.ts";
@@ -68,94 +77,170 @@ const TEXT_EDIT_REWRITE_REASON =
 const TEXT_EDITING_REWRITE_REASON =
   "A line of existing text is being edited. Every save is a full rewrite so the revision that still holds the original glyphs is never carried along.";
 
-/** How many fonts a line measurement tries before giving up on a closer match. */
-const TEXT_FONT_CANDIDATE_LIMIT = 12;
-
 /** How many measured line styles a session keeps before evicting the oldest. */
 const STYLE_CACHE_LIMIT = 128;
 
-/** Whether two page boxes share any area. */
-const boxesOverlap = (a: PageBox, b: PageBox): boolean =>
-  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-
 /**
- * The fonts a replacement may be written in, most faithful first: the
- * document's own fonts that new text can use, then the standard faces the
- * free-text tool offers. The measurement in `measureLine` picks between them
- * by matching the line's real width.
+ * The fonts a replacement may be written in: every face the document can name
+ * for new text, without restrictions. The per-run measurement picks between
+ * them by matching each run's real glyph shape and spacing.
  */
-async function textFontCandidates(document: PdfDocument): Promise<string[]> {
-  const candidates: string[] = [];
+async function textFontCandidates(document: PdfDocument): Promise<PdfFontInfo[]> {
+  const candidates: PdfFontInfo[] = [];
   try {
     for (const font of await document.listFonts()) {
-      if (font.source !== "document" || !font.canChoose) continue;
-      if (font.restrictions.length > 0) continue;
-      candidates.push(font.name);
+      if (!font.canChoose || font.restrictions.length > 0) continue;
+      candidates.push(font);
     }
   } catch {
-    // A document whose fonts cannot be listed: standard faces still work.
+    // A document whose fonts cannot be listed: the standard faces still work.
   }
-  for (const name of FONT_FAMILIES) {
-    if (!candidates.includes(name)) candidates.push(name);
-  }
-  return candidates.slice(0, TEXT_FONT_CANDIDATE_LIMIT);
+  if (candidates.length > 0) return candidates;
+  return FONT_FAMILIES.map((name) => ({
+    name,
+    source: "standard" as const,
+    familyName: name.startsWith("times")
+      ? "Times"
+      : name.startsWith("courier")
+        ? "Courier"
+        : "Helvetica",
+    postScriptName: null,
+    weight: name.includes("bold") ? 700 : 400,
+    italic: name.includes("italic") || name.includes("oblique"),
+    builtIn: true,
+    canChoose: true,
+    restrictions: [],
+  }));
 }
 
 /** How a line looks, as measured from the document itself. */
 export interface LineStyle {
-  /** The font whose measured width matches the line; `helvetica` if unknown. */
+  /** The font whose measured shape matches the first run; `helvetica` if unknown. */
   fontFamily: string;
-  /** The line's ink colour, sampled from the rendered page when readable. */
+  /** The first run's ink colour, sampled from the rendered page when readable. */
   color: string | null;
   /** Whether a probe measured the line, rather than the fallback standing in. */
   measured: boolean;
 }
 
+const defaultRunFormat = (fontSize: number): RunFormat => ({
+  fontName: "helvetica",
+  family: "Helvetica",
+  weight: 400,
+  italic: false,
+  fontSize: fontSize > 0 ? fontSize : 11,
+  letterSpacing: 0,
+  horizontalScale: 1,
+  color: "#1a1712",
+});
+
+/** The honest fallback when nothing could be measured from the document. */
+function fallbackLineStyle(target: TextEditTarget): ResolvedLineStyle {
+  const base = defaultRunFormat(target.fontSize);
+  const observed: readonly ObservedLineRun[] =
+    target.runs.length > 0
+      ? target.runs
+      : [
+          {
+            offset: 0,
+            length: target.text.length,
+            text: target.text,
+            fontSize: base.fontSize,
+            rotation: 0,
+            glyphs: [],
+            rect: target.rect,
+            anchor: { x: target.rect.x, y: target.rect.y },
+          },
+        ];
+  const runs: StyledSourceRun[] = observed.map((run) => ({
+    offset: run.offset,
+    length: run.length,
+    text: run.text,
+    style: {
+      ...base,
+      fontSize: run.fontSize > 0 ? run.fontSize : base.fontSize,
+    },
+  }));
+  return {
+    runs,
+    fontFamily: "helvetica",
+    color: null,
+    measured: false,
+    dxRatio: FALLBACK_METRICS.dxRatio,
+    dyTopRatio: FALLBACK_METRICS.dyTopRatio,
+    anchor: observed[0]?.anchor ?? { x: target.rect.x, y: target.rect.y },
+    rotation: observed[0]?.rotation ?? 0,
+  };
+}
+
 /**
- * Read a line's font and ink colour from the document: the fonts it can write
- * with, measured against the line's real width, and the rendered pixels.
+ * Read a line's per-run font, spacing and ink colour from the document: every
+ * candidate face is probed against each run's real glyph geometry, and one
+ * render samples each run's ink.
  *
- * Both are read before any write. Once the original glyphs are redacted there
- * is no ink left to sample, so callers must resolve the style first.
+ * All of it is read before any write. Once the original glyphs are redacted
+ * there is no ink left to sample, so callers must resolve the style first.
  *
- * `candidates` is the session's memo of the fonts the document can write with:
- * the engine list is the same until the document changes, so it is read once
- * per document rather than once per line.
+ * `faces` is the session's memo of the document's usable fonts: the engine
+ * list is the same until the document changes, so it is read once per
+ * document rather than once per line.
  */
 async function resolveLineStyle(
   document: PdfDocument,
   page: PdfPageInfo,
   target: TextEditTarget,
-  candidates: readonly string[],
+  faces: readonly PdfFontInfo[],
 ): Promise<ResolvedLineStyle> {
-  const fontSize = target.fontSize > 0 ? target.fontSize : 11;
-  let fontFamily = "helvetica";
-  let dxRatio: number = FALLBACK_METRICS.dxRatio;
-  let dyTopRatio: number = FALLBACK_METRICS.dyTopRatio;
-  let measured = false;
-  const [color, measurement] = await Promise.all([
-    readInkColor(document, page.ref, target.rect, page.size, fontSize).catch(() => null),
+  const observed = target.runs;
+  if (observed.length === 0) return fallbackLineStyle(target);
+  const [colors, measurement] = await Promise.all([
+    readInkColors(
+      document,
+      page.ref,
+      observed.map((run) => ({ rect: run.rect, fontSize: run.fontSize })),
+      page.size,
+    ).catch(() => []),
     (async () => {
       try {
-        return await measureLine({
+        return await measureLineRuns({
           bytes: await document.download(),
-          text: target.text,
-          fontSize,
-          width: target.rect.width,
-          fontNames: [...candidates],
+          runs: observed,
+          faces,
         });
       } catch {
         return null;
       }
     })(),
   ]);
-  if (measurement?.best != null) {
-    fontFamily = measurement.best.name;
-    dxRatio = measurement.best.dxRatio;
-    dyTopRatio = measurement.best.dyTopRatio;
-    measured = true;
-  }
-  return { fontFamily, color, measured, dxRatio, dyTopRatio };
+  const measuredRuns = measurement?.runs ?? [];
+  const runs: StyledSourceRun[] = observed.map((run, index) => {
+    const measuredRun = measuredRuns[index];
+    return {
+      offset: run.offset,
+      length: run.length,
+      text: run.text,
+      style: {
+        fontName: measuredRun?.fontName ?? "helvetica",
+        family: measuredRun?.family ?? "Helvetica",
+        weight: measuredRun?.weight ?? 400,
+        italic: measuredRun?.italic ?? false,
+        fontSize: measuredRun?.fontSize ?? (run.fontSize > 0 ? run.fontSize : 11),
+        letterSpacing: measuredRun?.letterSpacing ?? 0,
+        horizontalScale: measuredRun?.horizontalScale ?? 1,
+        color: colors[index] ?? "#1a1712",
+      },
+    };
+  });
+  return {
+    runs,
+    fontFamily: runs[0]?.style.fontName ?? "helvetica",
+    color: colors[0] ?? null,
+    measured: measurement?.measured ?? false,
+    dxRatio: measurement?.dxRatio ?? FALLBACK_METRICS.dxRatio,
+    dyTopRatio: measurement?.dyTopRatio ?? FALLBACK_METRICS.dyTopRatio,
+    anchor: measurement?.anchor ?? observed[0]?.anchor ?? { x: target.rect.x, y: target.rect.y },
+    rotation: measurement?.rotation ?? observed[0]?.rotation ?? 0,
+  };
 }
 
 /**
@@ -181,16 +266,16 @@ async function redactLine(
 }
 
 /**
- * Write one line of text as real page content: a free-text appearance carrying
- * it, flattened at the line's measured origin.
+ * Write one line of text as real page content: a free-text appearance with
+ * rich-text runs, flattened at the line's measured glyph origin.
  *
- * Two things about the box matter. Its top-left comes from the engine's own
- * measured offsets for this font — the amounts the probe measured — so the new
- * glyphs start exactly where the old ones did. Its width reaches the edge of
- * the page rather than the width the old text happened to occupy: the engine
- * wraps free text inside its box, so a box sized from the replaced line would
- * rewrap a longer replacement onto a second line. The box paints nothing once
- * flattened, so the extra width hides no content and oversizing is safe.
+ * Each run keeps its measured face, size, colour, tracking and horizontal
+ * scale, and the line keeps its content rotation. The box is positioned from
+ * the first glyph's anchor and the rotation so the new glyphs land exactly
+ * where the old ones did. Its width reaches the edge of the page (or is wide
+ * enough along a rotated line) so the engine wraps a longer replacement
+ * naturally rather than rewriting it into a narrow box. The box paints nothing
+ * once flattened.
  */
 async function flattenLineText(
   document: PdfDocument,
@@ -199,22 +284,55 @@ async function flattenLineText(
   newText: string,
   style: ResolvedLineStyle,
 ): Promise<void> {
-  const fontSize = target.fontSize > 0 ? target.fontSize : 11;
-  const left = target.rect.x - style.dxRatio * fontSize;
+  const sourceRuns = style.runs.length > 0 ? style.runs : fallbackLineStyle(target).runs;
+  const mapped = mapTextToRuns(newText, target.text, sourceRuns);
+  const first = mapped[0]?.style ?? sourceRuns[0]!.style;
+  const toRichStyle = (format: RunFormat) => ({
+    family: format.family,
+    weight: format.weight,
+    italic: format.italic,
+    size: format.fontSize,
+    color: format.color,
+    decoration: [],
+    script: "normal",
+    letterSpacing: format.letterSpacing,
+    horizontalScale: format.horizontalScale,
+  });
+  const richRuns = mapped.map((run) => ({ text: run.text, style: toRichStyle(run.style) }));
+  const contents = richRuns.map((run) => run.text).join("");
+
+  const fontSize = first.fontSize > 0 ? first.fontSize : target.fontSize > 0 ? target.fontSize : 11;
+  const maxSize = Math.max(fontSize, ...mapped.map((run) => run.style.fontSize));
+  const anchor = style.anchor;
+  const rotation = style.rotation;
+  const theta = (rotation * Math.PI) / 180;
+  const dx = style.dxRatio * fontSize;
+  const dy = style.dyTopRatio * fontSize;
+  const longestLine = Math.max(1, ...newText.split("\n").map((line) => line.length));
+  const boxWidth =
+    rotation === 0
+      ? Math.max(24, page.size.width - (anchor.x - dx)) + fontSize * 2
+      : Math.max(page.size.width, page.size.height, longestLine * maxSize * 1.2 + fontSize * 4);
+  const boxHeight = Math.max(target.rect.height, maxSize * 2.2);
+  const qx = dx - boxWidth / 2;
+  const qy = dy - boxHeight / 2;
+  const rx = Math.cos(theta) * qx - Math.sin(theta) * qy;
+  const ry = Math.sin(theta) * qx + Math.cos(theta) * qy;
   const box: PageBox = {
-    x: left,
-    y: target.rect.y - style.dyTopRatio * fontSize,
-    width: Math.max(24, page.size.width - left) + fontSize * 2,
-    height: Math.max(target.rect.height, fontSize * 2.2),
+    x: anchor.x - boxWidth / 2 - rx,
+    y: anchor.y - boxHeight / 2 - ry,
+    width: boxWidth,
+    height: boxHeight,
   };
   const created = await document.createAnnotation(page.ref, {
     subtype: "free-text",
     box,
-    contents: newText,
-    fontSize,
-    fontFamily: style.fontFamily,
-    textAlign: "left",
-    fontColor: style.color ?? "#1a1712",
+    contents,
+    richText: {
+      body: toRichStyle(first),
+      paragraphs: [{ runs: richRuns }],
+    },
+    rotation,
     color: "#ffffff",
     interiorColor: null,
     strokeWidth: 0,
@@ -271,31 +389,25 @@ export interface TextEditTarget {
   quadPoints: readonly unknown[];
   /** Text the line held before the edit. */
   text: string;
-  /** The line's font size, used for the replacement. */
+  /** The line's largest font size, used as a fallback. */
   fontSize: number;
+  /** The line's own runs, with their glyph geometry, before anything is removed. */
+  runs: readonly ObservedLineRun[];
 }
 
 /** A line's look as measured from the document, plus how it is written back. */
 export interface ResolvedLineStyle extends LineStyle {
+  /** The measured formatting of each run, in line-text offsets. */
+  runs: StyledSourceRun[];
   /** Glyph-run left minus box left, as a fraction of the type size. */
   dxRatio: number;
   /** Glyph-run top minus box top, as a fraction of the type size. */
   dyTopRatio: number;
+  /** The first glyph's loose upper-left corner in page points. */
+  anchor: PagePoint;
+  /** The line's content rotation, degrees clockwise. */
+  rotation: number;
 }
-
-/**
- * What a line looks like when nothing could be measured from the document (an
- * encrypted file, a probe that failed): the standard face and the offsets the
- * engine uses for it. A commit always writes the line back in *some* style —
- * skipping the write would lose the line, since its original glyphs are gone.
- */
-const FALLBACK_LINE_STYLE: ResolvedLineStyle = {
-  fontFamily: "helvetica",
-  color: null,
-  measured: false,
-  dxRatio: FALLBACK_METRICS.dxRatio,
-  dyTopRatio: FALLBACK_METRICS.dyTopRatio,
-};
 
 export interface TextEditState {
   /** A write is in flight (opening a line, or writing one back). */
@@ -352,7 +464,7 @@ export interface SessionState {
    * list changes only when the document changes, and a line edit asks for it.
    * `null` until it has been read.
    */
-  fontCandidates: readonly string[] | null;
+  fontCandidates: readonly PdfFontInfo[] | null;
   scale: number;
   zoomMode: ZoomMode;
   currentPage: number;
@@ -808,18 +920,14 @@ export function createSession(options: SessionOptions): DocumentSession {
     ].join("|");
   };
 
-  const resolveStyleFor = async (
-    target: TextEditTarget,
-  ): Promise<{ style: ResolvedLineStyle; candidates: readonly string[] }> => {
+  const resolveStyleFor = async (target: TextEditTarget): Promise<ResolvedLineStyle> => {
     const page = state().pages[target.pageIndex];
-    if (page === undefined) {
-      return { style: FALLBACK_LINE_STYLE, candidates: [...FONT_FAMILIES] };
-    }
+    if (page === undefined) return fallbackLineStyle(target);
     const key = styleCacheKey(target);
     const cached = styleCache.get(key);
     if (cached !== undefined) {
       rememberStyle(key, cached);
-      return { style: cached, candidates: [] };
+      return cached;
     }
     let candidates = state().fontCandidates;
     if (candidates === null) {
@@ -831,7 +939,7 @@ export function createSession(options: SessionOptions): DocumentSession {
     // for the next time the same line is edited, up to a bounded number of
     // entries so a long editing session cannot retain every line forever.
     rememberStyle(key, style);
-    return { style, candidates };
+    return style;
   };
 
   // The commit currently in flight. A concurrent caller awaits this same
@@ -853,7 +961,7 @@ export function createSession(options: SessionOptions): DocumentSession {
       const newText = state().textEdit.value;
       // The style falls back rather than skipping the write: the original glyphs
       // are already gone, so an unwritten line would be lost entirely.
-      const style = state().textEdit.style ?? FALLBACK_LINE_STYLE;
+      const style = state().textEdit.style ?? fallbackLineStyle(editing);
       store.set({ textEdit: { ...state().textEdit, replacing: true, error: null } });
       try {
         // An emptied line writes nothing back — its glyphs are already gone, so
@@ -871,14 +979,19 @@ export function createSession(options: SessionOptions): DocumentSession {
           rect: editing.rect,
           oldText: editing.text,
           newText,
+          writtenArea: replacementReadArea(
+            editing.rect,
+            page.size.width,
+            editing.text,
+            newText,
+            style.rotation,
+          ),
         };
-        // Editing the same line again supersedes the earlier replacement: only
-        // the last write is in the document, so only that one can be verified
-        // against the exported bytes.
-        const earlier = state().textEdit.replacements.filter(
-          (entry) =>
-            !(entry.pageIndex === editing.pageIndex && boxesOverlap(entry.rect, editing.rect)),
-        );
+        // Editing the same line again, or erasing text a wrapped replacement
+        // wrote below its own line, supersedes the earlier replacement: only
+        // writes still present in the document can be verified against the
+        // exported bytes.
+        const earlier = replacementsAfter(state().textEdit.replacements, replacement);
         store.set({
           dirty: true,
           selectedAnnotation: null,
@@ -939,7 +1052,7 @@ export function createSession(options: SessionOptions): DocumentSession {
     try {
       // Read how the line looks first: once its glyphs are removed there is no ink
       // left to sample, and the line's own text is the only thing to measure.
-      const { style } = await resolveStyleFor(target);
+      const style = await resolveStyleFor(target);
       await redactLine(document, page, target);
       store.set({
         dirty: true,

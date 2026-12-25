@@ -17,6 +17,7 @@ export const FIXTURE_NAMES = [
   "large",
   "redaction-adversarial",
   "password",
+  "formatted",
 ] as const;
 
 export type FixtureName = (typeof FIXTURE_NAMES)[number];

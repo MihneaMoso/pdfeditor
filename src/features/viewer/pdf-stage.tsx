@@ -14,6 +14,8 @@ import type { PageBox, PagePoint, PdfPageInfo } from "../../pdf/engine/types.ts"
 import { widgetRectOf } from "../../pdf/engine/types.ts";
 import type { DocumentSession, ResolvedLineStyle, TextEditTarget } from "../documents/session.ts";
 import { fontBoxMetrics } from "../text-edit/font-metrics.ts";
+import type { ObservedLineRun } from "../text-edit/line-metrics.ts";
+import { mapTextToRuns, type StyledTextRun } from "../text-edit/line-style.ts";
 import {
   layoutPages,
   offsetForPage,
@@ -89,6 +91,73 @@ function fontSizeForRange(layout: TextLayout, range: { start: number; count: num
   return size > 0 ? size : 11;
 }
 
+/** The loose upper-left corner of one layout glyph, when it has geometry. */
+function glyphUpperLeft(glyph: unknown): PagePoint | null {
+  if (glyph === null || typeof glyph !== "object") return null;
+  const loose = (glyph as { loose?: unknown }).loose;
+  if (loose === null || loose === undefined || typeof loose !== "object") return null;
+  if ("upperLeft" in loose) {
+    const corner = (loose as { upperLeft?: { x?: unknown; y?: unknown } }).upperLeft;
+    if (typeof corner?.x === "number" && typeof corner?.y === "number") {
+      return { x: corner.x, y: corner.y };
+    }
+    return null;
+  }
+  if ("x" in loose && "y" in loose) {
+    const rect = loose as { x?: unknown; y?: unknown };
+    if (typeof rect.x === "number" && typeof rect.y === "number") {
+      return { x: rect.x, y: rect.y };
+    }
+  }
+  return null;
+}
+
+/**
+ * The line's own layout runs, clipped to its character range, with their
+ * glyph geometry. The session measures each run's face, colour and spacing
+ * from this before anything is redacted.
+ */
+function observedRunsForLine(
+  layout: TextLayout,
+  line: { start: number; count: number },
+  text: string,
+): ObservedLineRun[] {
+  const runs: ObservedLineRun[] = [];
+  const lineEnd = line.start + line.count;
+  const layoutRuns = layout.runs as ReadonlyArray<{
+    start: number;
+    glyphs: readonly unknown[];
+    fontSize?: number;
+    rotation?: number;
+    rect: PageBox;
+  }>;
+  for (const run of layoutRuns) {
+    const from = Math.max(line.start, run.start);
+    const to = Math.min(lineEnd, run.start + run.glyphs.length);
+    if (to <= from) continue;
+    if (run.fontSize === undefined || run.fontSize < 2) continue;
+    const runText = text.slice(from - line.start, to - line.start);
+    const glyphs = run.glyphs.slice(from - run.start, to - run.start);
+    if (runText.trim() === "") continue;
+    const firstGlyph = glyphs.find((glyph) => glyphUpperLeft(glyph) !== null);
+    const anchor =
+      firstGlyph === undefined
+        ? { x: run.rect.x, y: run.rect.y }
+        : (glyphUpperLeft(firstGlyph) ?? { x: run.rect.x, y: run.rect.y });
+    runs.push({
+      offset: from - line.start,
+      length: to - from,
+      text: runText,
+      fontSize: run.fontSize,
+      rotation: run.rotation ?? 0,
+      glyphs,
+      rect: run.rect,
+      anchor,
+    });
+  }
+  return runs;
+}
+
 /** Map a page-space box to CSS pixels for one page placement, rotation included. */
 function pageBoxToCss(
   placement: PagePlacement,
@@ -122,6 +191,18 @@ function pageBoxToCss(
     height: Math.hypot(bl.x - tl.x, bl.y - tl.y),
     angle: (Math.atan2(tr.y - tl.y, tr.x - tl.x) * 180) / Math.PI,
   };
+}
+
+/** Map one page-space point to CSS pixels for a page placement, rotation included. */
+function pagePointToCss(placement: PagePlacement, point: PagePoint): { left: number; top: number } {
+  const transform = overlayMatrix(
+    placement.page,
+    placement.renderWidth,
+    placement.page.rotation as PdfRotation,
+  );
+  const ratio = placement.renderWidth / placement.cssWidth;
+  const pixel = transform.pageToPixels(point);
+  return { left: pixel.x / ratio, top: pixel.y / ratio };
 }
 
 export function PdfStage({ session, onBusyChange }: PdfStageProps) {
@@ -349,6 +430,7 @@ export function PdfStage({ session, onBusyChange }: PdfStageProps) {
         quadPoints: segments.map((segment) => segment.quad),
         text,
         fontSize: fontSizeForRange(pageLayout, line),
+        runs: observedRunsForLine(pageLayout, line, text),
       };
       setSelection(null);
       // The session measures the line, removes its glyphs and opens the
@@ -1006,9 +1088,17 @@ function TextLineEditor({
   // CSS pixels per page point for this placement; the line's own type size is
   // reproduced exactly, so the text never changes size while it is edited.
   const scale = placement.cssWidth / placement.page.size.width;
-  const fontPx = Math.max(9, target.fontSize * scale);
-  const face = useMemo(() => fontFaceCss(style?.fontFamily ?? "helvetica"), [style]);
-  const ink = style?.color ?? "#1a1712";
+  const format = style?.runs[0]?.style;
+  const fontPx = Math.max(9, (format?.fontSize ?? target.fontSize ?? 11) * scale);
+  const faceName = format?.fontName ?? style?.fontFamily ?? "helvetica";
+  const face = useMemo(
+    () => fontFaceCss(faceName, format?.weight, format?.italic),
+    [faceName, format?.weight, format?.italic],
+  );
+  const ink = format?.color ?? style?.color ?? "#1a1712";
+  const letterSpacingPx = (format?.letterSpacing ?? 0) * scale;
+  const horizontalScale = format?.horizontalScale ?? 1;
+  const rotation = style?.rotation ?? 0;
 
   // The line height comes from the resolved font's own ascent and descent, so
   // the textarea's first line box starts exactly where the engine put the
@@ -1019,12 +1109,11 @@ function TextLineEditor({
   );
   const lineHeightPx = metrics.lineHeight;
 
-  // The line is drawn from its measured glyph origin, by the same offsets the
-  // session uses when it writes the line back into the page content: while
-  // typing and after the write, the text is in one place.
-  const fontSizeText = target.fontSize > 0 ? target.fontSize : 11;
-  const left = (target.rect.x - (style?.dxRatio ?? 0) * fontSizeText) * scale;
-  const top = target.rect.y * scale;
+  // The line is drawn from its measured glyph anchor: the first glyph's own
+  // upper-left corner. The content rotation and horizontal scale follow the
+  // measured run, so an unusual line looks the same while it is edited.
+  const anchor = style?.anchor ?? { x: target.rect.x, y: target.rect.y };
+  const position = pagePointToCss(placement, anchor);
 
   // Focus on open with the caret where the user clicked, and again once any
   // in-flight write finishes — the editor can mount while the previous line's
@@ -1061,13 +1150,13 @@ function TextLineEditor({
     <div
       className="text-edit"
       style={{
-        left: `${left}px`,
-        top: `${top}px`,
+        left: `${position.left}px`,
+        top: `${position.top}px`,
         // As wide as the page allows, so a longer line extends instead of
         // being clipped; the element itself paints nothing.
-        width: `${Math.max(24, placement.cssWidth - left)}px`,
+        width: `${Math.max(24, placement.cssWidth - position.left)}px`,
         height: `${lineHeightPx}px`,
-        transform: `rotate(${box.angle}deg)`,
+        transform: `rotate(${box.angle + rotation}deg) scaleX(${horizontalScale})`,
         transformOrigin: "top left",
       }}
       // Keep clicks inside the editor out of the canvas handlers: the select
@@ -1099,6 +1188,7 @@ function TextLineEditor({
           fontFamily: face.fontFamily,
           fontWeight: face.fontWeight,
           fontStyle: face.fontStyle,
+          letterSpacing: `${letterSpacingPx}px`,
         }}
         onChange={(event) => {
           setDraft(event.target.value);
@@ -1159,26 +1249,36 @@ function CommittedLineGhost({
 }) {
   const box = useMemo(() => pageBoxToCss(placement, target.rect), [placement, target.rect]);
   const scale = placement.cssWidth / placement.page.size.width;
-  const fontPx = Math.max(9, target.fontSize * scale);
-  const face = useMemo(() => fontFaceCss(style?.fontFamily ?? "helvetica"), [style]);
-  const ink = style?.color ?? "#1a1712";
+  const mapped = useMemo<StyledTextRun[]>(
+    () => mapTextToRuns(value, target.text, style?.runs ?? []),
+    [value, target.text, style],
+  );
+  const first = mapped[0]?.style ?? style?.runs[0]?.style;
+  const faceName = first?.fontName ?? style?.fontFamily ?? "helvetica";
+  const face = useMemo(
+    () => fontFaceCss(faceName, first?.weight, first?.italic),
+    [faceName, first?.weight, first?.italic],
+  );
+  const fontPx = Math.max(9, (first?.fontSize ?? target.fontSize ?? 11) * scale);
+  const ink = first?.color ?? style?.color ?? "#1a1712";
   const metrics = useMemo(
     () => fontBoxMetrics(face.fontFamily, face.fontWeight, face.fontStyle, fontPx),
     [face, fontPx],
   );
-  const fontSizeText = target.fontSize > 0 ? target.fontSize : 11;
-  const left = (target.rect.x - (style?.dxRatio ?? 0) * fontSizeText) * scale;
-  const top = target.rect.y * scale;
+  const anchor = style?.anchor ?? { x: target.rect.x, y: target.rect.y };
+  const position = pagePointToCss(placement, anchor);
+  const rotation = style?.rotation ?? 0;
+  const horizontalScale = first?.horizontalScale ?? 1;
   return (
     <div
       className="text-edit-ghost"
       aria-hidden="true"
       style={{
-        left: `${left}px`,
-        top: `${top}px`,
-        width: `${Math.max(24, placement.cssWidth - left)}px`,
+        left: `${position.left}px`,
+        top: `${position.top}px`,
+        width: `${Math.max(24, placement.cssWidth - position.left)}px`,
         height: `${metrics.lineHeight}px`,
-        transform: `rotate(${box.angle}deg)`,
+        transform: `rotate(${box.angle + rotation}deg) scaleX(${horizontalScale})`,
         transformOrigin: "top left",
         pointerEvents: "none",
         whiteSpace: "pre",
@@ -1190,7 +1290,25 @@ function CommittedLineGhost({
         fontStyle: face.fontStyle,
       }}
     >
-      {value}
+      {mapped.map((part, index) => {
+        const partFace = fontFaceCss(part.style.fontName, part.style.weight, part.style.italic);
+        const partFontPx = Math.max(9, part.style.fontSize * scale);
+        return (
+          <span
+            key={index}
+            style={{
+              fontFamily: partFace.fontFamily,
+              fontWeight: partFace.fontWeight,
+              fontStyle: partFace.fontStyle,
+              fontSize: `${partFontPx}px`,
+              letterSpacing: `${part.style.letterSpacing * scale}px`,
+              color: part.style.color,
+            }}
+          >
+            {part.text}
+          </span>
+        );
+      })}
     </div>
   );
 }

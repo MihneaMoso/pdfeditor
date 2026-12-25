@@ -386,6 +386,9 @@ export class EmbedPdfDocument implements PdfDocument {
         source: font.source,
         familyName: font.familyName,
         postScriptName: font.postScriptName,
+        weight: font.weight,
+        italic: font.italic,
+        builtIn: font.builtIn,
         canChoose: font.canChoose,
         restrictions: [...font.restrictions],
       }));

@@ -39,10 +39,14 @@ Implemented and test-covered:
 - **Existing-text editing, in place:** a click into a line removes that line's
   glyphs from the page and opens an editor that draws the line's own text in its
   measured font, type size and sampled ink colour at its measured glyph origin,
-  with no box, backdrop, toolbar or dialog over the text; Enter, Escape, click
-  away, save, session close and any workspace unmount all write the line back as
-  real page content through one shared code path, and the exported bytes are
-  verified before success is reported.
+  keeping each run's face/weight/italic, size, colour, letter spacing,
+  horizontal scale and rotation, with no box, backdrop, toolbar or dialog over
+  the text; Enter, Escape, click away, save, session close and any workspace
+  unmount all write the line back as rich page content through one shared code
+  path, and the exported bytes are verified before success is reported. A
+  longer replacement that wraps onto several lines is verified across its
+  wrapped area, and overlapping later edits supersede earlier verification
+  entries so consecutive edits save together.
 - **Forms:** AcroForm listing with field kinds, text/checkbox/radio/choice
   filling, reset, read-only/required/unsupported handling; values survive
   rewrite/reopen. PDF JavaScript is deliberately not executed.
@@ -177,23 +181,26 @@ deployed `dist/` needs only a static HTTPS host; no Bun/Node runtime.
 
 ## 5. Tests executed and results (final validation)
 
-| Check                           | Command                   | Recorded result                                                        |
-| ------------------------------- | ------------------------- | ---------------------------------------------------------------------- |
-| Format/lint/type check          | `vp check`                | 0 errors, 56 warnings in 59 files (~305 ms)                            |
-| Unit tests (2 files)            | `vp test run`             | 29 passed                                                              |
-| PDF integration tests (5 files) | `vp test run`             | 57 passed                                                              |
-| All Vitest tests                | `vp test run`             | **86 passed (7 files), ~410 ms**                                       |
-| Browser journeys                | `vp run e2e`              | **22/22 passed in ~17 s** (headless Firefox, production build preview) |
-| Independent redaction check     | `vp run verify-redaction` | **6/6 poppler checks passed**                                          |
-| Proof-of-concept smoke          | `vp run poc`              | **19/19 steps passed**                                                 |
-| Production build                | `vp build`                | succeeded; `dist/` 12 MiB; chunk-size warning for engine chunks        |
-| Benchmarks                      | `vp run benchmark`        | 11 medians + redaction total recorded                                  |
+| Check                           | Command                   | Recorded result                                                       |
+| ------------------------------- | ------------------------- | --------------------------------------------------------------------- |
+| Format/lint/type check          | `vp check`                | 0 errors, 90 warnings in 75 files (~430 ms)                           |
+| Unit tests (4 files)            | `vp test run`             | 42 passed                                                             |
+| PDF integration tests (6 files) | `vp test run`             | 60 passed                                                             |
+| All Vitest tests                | `vp test run`             | **102 passed (10 files), ~1.5 s**                                     |
+| Browser journeys                | `vp run e2e`              | **26/26 passed in 23 s** (headless Firefox, production build preview) |
+| Independent redaction check     | `vp run verify-redaction` | **6/6 poppler checks passed**                                         |
+| Proof-of-concept smoke          | `vp run poc`              | **19/19 steps passed**                                                |
+| Production build                | `vp build`                | succeeded; `dist/` 12 MiB; chunk-size warning for engine chunks       |
+| Benchmarks                      | `vp run benchmark`        | 11 medians + redaction total recorded                                 |
 
 Browser journeys verify exported bytes, not only UI: free-text export contains
 `/Subtype /FreeText`; highlight has `/QuadPoints`; form export keeps
 `/AcroForm`; page export has 7 pages; the text-replacement journey reopens the
 exported file in the app and confirms the new line is searchable while the
-original is not; redacted export contains no `CLASSIFIED`
+original is not; the formatted-lines journey rewrites seven differently
+formatted lines unchanged with pixel fidelity and reopens edited ones; the
+consecutive-edit journey reopens both edited lines; redacted export contains no
+`CLASSIFIED`
 and reports reopen verification; sanitized export contains no old metadata
 values and reports verification; password wrong/empty rejection and unlock;
 undo/redo; two tabs; recovery after empty search; 390×780 layout.
@@ -278,9 +285,12 @@ measurements, not mobile-device certs. Details and optimization notes are in
   edited, not covered. The font is identified by measuring the line against the
   fonts the document can name, the colour is sampled from a larger render and
   the glyphs are placed on the measured baseline, so an unchanged line renders
-  pixel-identically; kerning from the original content stream is not
-  reproduced. The browser journey asserts the editor paints no chrome and sits
-  within 1.5 px of the line's own geometry.
+  pixel-identically; per-run faces, sizes, colours, letter spacing, horizontal
+  scale and rotation are preserved, while automatic kerning between glyph pairs
+  from the original content stream is not reproduced. The browser journeys
+  assert the editor paints no chrome, sits within 1.5 px of the line's own
+  geometry, and keeps formatted lines (including mixed runs and rotation)
+  pixel-identical after an unchanged rewrite.
 - **Cryptographic PDF signing / certificate validation** — engine exposes
   visual signature appearance only, not byte-range CMS signing/validation;
   disabled and labelled visual-only.

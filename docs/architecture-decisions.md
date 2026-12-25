@@ -158,17 +158,25 @@ appears in `page.text.get()`, and is found by document search after reopening.
 - `PDF_CAPABILITIES.nativeTextEditing` stays `false`;
   `PDF_CAPABILITIES.lineTextReplacement` is `true` and describes the mechanism
   and its limits in `docs/pdf-feature-support.md`.
-- Replacement typography is measured, not guessed. The engine reports a
-  line's glyph geometry but not its font or colour, so both are read from the
-  document: `measureLine` draws the line's text in every font the document can
-  name (its own embedded fonts first, then the standard faces) on a throwaway
-  copy, compares the drawn width to the line's real width, and picks the best
-  match; `readInkColor` samples the darkest cluster of a render at 2.5× page
-  size; the box is then placed from that font's measured glyph offsets. The
-  result is that replacing a line with the same text renders pixel-identically
-  (measured: mean channel difference 0.14–0.35/255 in Node renders, 0.01/255 in
-  the browser journey). What is still not reproduced: the original content
-  stream's kerning/letter-spacing, and a font that cannot be named for new text
+- Replacement typography is measured, not guessed, per run. The engine reports
+  a line's glyph geometry and layout runs but not their faces or colours, so
+  each run is read from the document: `measureLineRuns` draws the runs in every
+  font the document can name (its own embedded fonts first, then the standard
+  faces) on a throwaway copy, compares the drawn width to each run's real
+  width, and picks the best match; `readInkColors` renders the runs' band once
+  and samples each run's ink; glyph anchors, letter spacing, horizontal scale
+  and rotation come from the layout. The line is written back as rich text with
+  each run's family, weight, italic, size, colour, letter spacing and
+  horizontal scale, separate paragraphs only for real newlines. A text edit
+  maps unchanged runs onto their original styles, gives inserted or replaced
+  middle text the style at that position, and coalesces identical neighbours.
+  The box is placed from the measured glyph origin and rotation, so replacing a
+  line with the same text renders pixel-identically (measured: mean channel
+  difference 0.01–0.02/255 across seven formatted browser-journey lines
+  including mixed runs and a 315°-rotated line; Node session tests verify each
+  original glyph corner and per-run size, ink and rotation after reopen). What
+  is still not reproduced: automatic kerning between glyph pairs from the
+  original content stream, and a font that cannot be named for new text
   (subset, not embedded, licence-restricted) falls back to the closest standard
   face, which the width match makes explicit.
 - Editing is in place, and the page is what proves it: opening an edit removes
@@ -191,7 +199,13 @@ appears in `page.text.get()`, and is found by document search after reopening.
 - Every save in a session that made replacements is a full rewrite, so no
   earlier revision carrying the original text survives in the output; the
   exported bytes are reopened and verified (`verifyTextReplacementsOutput`)
-  before success is reported.
+  before success is reported. A replacement's read-back area covers the page
+  width and grows downward for wrapped lines (or along a rotated line's own
+  direction), while the old text's disappearance is checked in the original
+  line's tight box. A later edit whose line overlaps an earlier replacement's
+  written area supersedes that earlier entry in the verification list, because
+  only writes still present in the exported bytes can be verified. That keeps
+  consecutive and consecutive-wrapped line edits verifiable in one session.
 - Search highlights are transient UI state: dismissed by the Clear button,
   Escape, a click outside the search panel, or closing the panel.
 

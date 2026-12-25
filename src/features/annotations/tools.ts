@@ -204,25 +204,30 @@ export interface FontFaceCss {
  * edited so the text on screen keeps its shape. Document fonts the browser
  * does not have fall back to the matching standard face.
  */
-export function fontFaceCss(name: string): FontFaceCss {
-  const bold = name.includes("bold");
-  const italic = name.includes("italic") || name.includes("oblique");
-  const weight = bold ? 700 : 400;
-  const style = italic ? "italic" : "normal";
-  if (name.startsWith("times") || /serif|roman|garamond|georgia/i.test(name)) {
-    return { fontFamily: '"Times New Roman", Times, serif', fontWeight: weight, fontStyle: style };
+export function fontFaceCss(name: string, weight?: number, italic?: boolean): FontFaceCss {
+  const lower = name.toLowerCase();
+  const bold = lower.includes("bold");
+  const slanted = lower.includes("italic") || lower.includes("oblique");
+  const resolvedWeight = weight ?? (bold ? 700 : 400);
+  const resolvedStyle: FontFaceCss["fontStyle"] = (italic ?? slanted) ? "italic" : "normal";
+  if (lower.startsWith("times") || /serif|roman|garamond|georgia/.test(lower)) {
+    return {
+      fontFamily: '"Times New Roman", Times, serif',
+      fontWeight: resolvedWeight,
+      fontStyle: resolvedStyle,
+    };
   }
-  if (name.startsWith("courier") || /mono|courier/i.test(name)) {
+  if (lower.startsWith("courier") || /mono|courier/.test(lower)) {
     return {
       fontFamily: '"Courier New", Courier, monospace',
-      fontWeight: weight,
-      fontStyle: style,
+      fontWeight: resolvedWeight,
+      fontStyle: resolvedStyle,
     };
   }
   return {
     fontFamily: 'Helvetica, "Helvetica Neue", Arial, sans-serif',
-    fontWeight: weight,
-    fontStyle: style,
+    fontWeight: resolvedWeight,
+    fontStyle: resolvedStyle,
   };
 }
 

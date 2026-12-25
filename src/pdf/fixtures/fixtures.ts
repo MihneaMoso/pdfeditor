@@ -879,6 +879,127 @@ ET
 }
 
 /* ------------------------------------------------------------------ */
+/* 10. Unusually formatted text                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Lines that do not use the default 12 pt Helvetica of the other fixtures:
+ * Times Bold with tracking and a dark red fill, tracked blue Helvetica,
+ * horizontally scaled and tracked Courier, green Times Italic, a plain line,
+ * a mixed-style line and a diagonal line. Used to prove that line editing
+ * preserves each line's own font, weight, italic, size, ink, letter spacing,
+ * horizontal scale and rotation.
+ */
+export function createFormattedTextPdf(): Uint8Array {
+  const writer = new PdfWriter();
+  const catalog = writer.reserve();
+  const pagesTree = writer.reserve();
+  const pageNum = writer.reserve();
+  const contentNum = writer.reserve();
+  const fontNums = [
+    writer.reserve(),
+    writer.reserve(),
+    writer.reserve(),
+    writer.reserve(),
+    writer.reserve(),
+  ];
+  const fontDefs: Array<[number, string]> = [
+    [fontNums[0]!, "Helvetica"],
+    [fontNums[1]!, "Times-Bold"],
+    [fontNums[2]!, "Courier"],
+    [fontNums[3]!, "Times-Italic"],
+    [fontNums[4]!, "Helvetica-Bold"],
+  ];
+  for (const [num, base] of fontDefs) {
+    writer.set(num, {
+      Type: new PdfName("Font"),
+      Subtype: new PdfName("Type1"),
+      BaseFont: new PdfName(base),
+    });
+  }
+  const fontResources = {
+    F1: writer.ref(fontNums[0]!),
+    F2: writer.ref(fontNums[1]!),
+    F3: writer.ref(fontNums[2]!),
+    F4: writer.ref(fontNums[3]!),
+    F5: writer.ref(fontNums[4]!),
+  };
+  const content = `BT
+/F2 17.5 Tf
+1 0 0 1 72 700 Tm
+0.55 0.05 0.05 rg
+1.3 Tc
+(System Heading in Times Bold) Tj
+0 Tc
+0 0 0 rg
+/F1 12 Tf
+1 0 0 1 72 660 Tm
+0 0.25 0.75 rg
+1.8 Tc
+(Blue Helvetica with spacing) Tj
+0 Tc
+/F3 10.5 Tf
+1 0 0 1 72 630 Tm
+80 Tz
+1.8 Tc
+(Courier scaled and tracked) Tj
+100 Tz
+0 Tc
+0 0 0 rg
+/F4 13 Tf
+1 0 0 1 72 600 Tm
+0.2 0.45 0.2 rg
+(Italic Times line) Tj
+0 0 0 rg
+/F1 11 Tf
+1 0 0 1 72 560 Tm
+(Second plain line target) Tj
+/F1 12 Tf
+1 0 0 1 72 520 Tm
+(Mixed plain ) Tj
+0.75 0.1 0.1 rg
+/F5 14 Tf
+(bold red) Tj
+0 0 0 rg
+/F1 12 Tf
+( tail) Tj
+ET
+BT
+/F1 12 Tf
+0 0 0 rg
+0.7071 0.7071 -0.7071 0.7071 120 350 Tm
+(Rotated line on page) Tj
+ET
+`;
+  writer.setStream(
+    contentNum,
+    {
+      Type: new PdfName("XObject"),
+      Subtype: new PdfName("Form"),
+      FormType: 1,
+      BBox: [0, 0, 612, 792],
+      Resources: { Font: fontResources },
+    },
+    encoder.encode(content),
+  );
+  writer.set(pageNum, {
+    Type: new PdfName("Page"),
+    Parent: writer.ref(pagesTree),
+    MediaBox: [0, 0, 612, 792],
+    Contents: writer.ref(contentNum),
+    Resources: {
+      Font: fontResources,
+      ProcSet: [new PdfName("PDF"), new PdfName("Text")],
+    },
+  });
+  writer.set(pagesTree, { Type: new PdfName("Pages"), Kids: [writer.ref(pageNum)], Count: 1 });
+  const info = writer.reserve();
+  writer.set(info, { Title: pdfStringFromText("Formatted Text") });
+  writer.set(catalog, { Type: new PdfName("Catalog"), Pages: writer.ref(pagesTree) });
+  return writer.build({ root: catalog, info });
+}
+
+/* ------------------------------------------------------------------ */
 /* Registry                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -925,6 +1046,12 @@ export const FIXTURES: FixtureDefinition[] = [
     name: "password",
     describe: `Standard security handler, user password "${FIXTURE_PASSWORD}"`,
     build: createPasswordPdf,
+  },
+  {
+    name: "formatted",
+    describe:
+      "Unusually formatted lines: alternate faces, sizes, colours, tracking, scaling and rotation",
+    build: createFormattedTextPdf,
   },
 ];
 

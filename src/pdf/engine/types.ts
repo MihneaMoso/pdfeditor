@@ -104,6 +104,11 @@ export interface PdfFontInfo {
   familyName: string;
   /** The PostScript name, when the font has one. */
   postScriptName: string | null;
+  /** 100..900. */
+  weight: number;
+  italic: boolean;
+  /** True for the standard faces and the faces the engine ships with. */
+  builtIn: boolean;
   /** New text may name it. */
   canChoose: boolean;
   restrictions: readonly PdfFontRestriction[];

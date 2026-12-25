@@ -1321,6 +1321,288 @@ journey("edit and save on the phone layout", async (page) => {
   step("phone journey", "tapped a line, edited in place, saved, reopened the saved copy");
 });
 
+journey("edit two different lines one after the other", async (page) => {
+  await openFixture(page, "simple");
+  await page.getByRole("button", { name: "Search" }).click();
+  const search = page.getByRole("searchbox", { name: "Find in document" });
+  await search.fill("Sample Document");
+  await page.getByRole("button", { name: "Find" }).click();
+  const firstHit = page.locator(".overlay-hit").first();
+  await firstHit.waitFor({ timeout: 30_000 });
+  await firstHit.scrollIntoViewIfNeeded();
+  const firstBox = await firstHit.boundingBox();
+  if (firstBox === null) throw new Error("the first line is not on screen");
+  await page.mouse.click(firstBox.x + firstBox.width * 0.25, firstBox.y + firstBox.height / 2);
+  const firstEditor = page.getByRole("textbox", { name: /Edit text on page/ });
+  await firstEditor.waitFor({ timeout: 30_000 });
+  await firstEditor.fill("Sample Heading");
+  // Click straight on another line while the first commit is still landing.
+  const canvas = page.locator(".page__canvas").first();
+  const canvasBox = await canvas.boundingBox();
+  if (canvasBox === null) throw new Error("the page is not on screen");
+  await page.mouse.click(
+    canvasBox.x + (80 / 612) * canvasBox.width,
+    canvasBox.y + (128 / 792) * canvasBox.height,
+  );
+  const secondEditor = page.getByRole("textbox", { name: /Edit text on page/ });
+  await secondEditor.waitFor({ timeout: 30_000 });
+  await secondEditor.fill("This fixture was edited twice.");
+  await secondEditor.press("Escape");
+  await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
+  const alerts = await page.locator(".text-edit__error").allInnerTexts();
+  if (alerts.length > 0) throw new Error(`second edit failed: ${alerts.join("; ")}`);
+  const bytes = await exportAndCapture(page);
+  await mkdir(outDir, { recursive: true });
+  await writeFile(resolve(outDir, "e2e-two-edits.pdf"), bytes);
+
+  // Both edits must be in the exported bytes, verified on reopen, while the
+  // two original lines are gone.
+  await page.goto(baseUrl);
+  await page.getByRole("heading", { name: /open a pdf/i }).waitFor({ timeout: 30_000 });
+  await page.setInputFiles("[data-e2e-open]", resolve(outDir, "e2e-two-edits.pdf"));
+  await page.locator(".page__image").first().waitFor({ timeout: 45_000 });
+  await page.getByRole("button", { name: "Search" }).click();
+  const reopenedSearch = page.getByRole("searchbox", { name: "Find in document" });
+  for (const text of ["Sample Heading", "This fixture was edited twice."]) {
+    await reopenedSearch.fill(text);
+    await page.getByRole("button", { name: "Find" }).click();
+    await page.getByText(/1 match/).waitFor({ timeout: 30_000 });
+  }
+  for (const text of ["Sample Document", "This fixture contains nothing"]) {
+    await reopenedSearch.fill(text);
+    await page.getByRole("button", { name: "Find" }).click();
+    await page.getByText(/no match for/i).waitFor({ timeout: 30_000 });
+  }
+  step(
+    "two edits",
+    `both lines written, saved and verified after reopen (${bytes.byteLength} bytes)`,
+  );
+});
+
+journey("edit unusually formatted lines in place without changing them", async (page) => {
+  await openFixture(page, "formatted");
+  await page.getByRole("button", { name: "Search" }).click();
+  const search = page.getByRole("searchbox", { name: "Find in document" });
+  const lines = [
+    {
+      text: "System Heading in Times Bold",
+      family: /Times/,
+      weight: "700",
+      style: "normal",
+      size: 17.5,
+      color: [140, 14, 14],
+    },
+    {
+      text: "Blue Helvetica with spacing",
+      family: /Helvetica/,
+      weight: "400",
+      style: "normal",
+      size: 12,
+      color: [4, 66, 192],
+    },
+    {
+      text: "Courier scaled and tracked",
+      family: /Courier/,
+      weight: "400",
+      style: "normal",
+      size: 10.5,
+      color: [3, 66, 191],
+      scaleX: 0.8,
+    },
+    {
+      text: "Italic Times line",
+      family: /Times/,
+      weight: "400",
+      style: "italic",
+      size: 13,
+      color: [56, 118, 56],
+    },
+    {
+      text: "Second plain line target",
+      family: /Helvetica/,
+      weight: "400",
+      style: "normal",
+      size: 11,
+      color: [3, 3, 3],
+    },
+    {
+      text: "Mixed plain bold red tail",
+      family: /Helvetica/,
+      weight: "400",
+      style: "normal",
+      size: 12,
+      color: [3, 3, 3],
+    },
+    {
+      text: "Rotated line on page",
+      family: /Helvetica/,
+      weight: "400",
+      style: "normal",
+      size: 12,
+      color: [3, 3, 3],
+      rotation: 315,
+    },
+  ];
+  const scale = await page
+    .locator(".page__canvas")
+    .first()
+    .evaluate((canvas) => canvas.getBoundingClientRect().width / 612);
+  async function openLine(text) {
+    await search.fill(text);
+    await page.getByRole("button", { name: "Find" }).click();
+    const hit = page.locator(".overlay-hit").first();
+    await hit.waitFor({ timeout: 30_000 });
+    await hit.scrollIntoViewIfNeeded();
+    const point = await hit.evaluate((polygon) => {
+      const points = polygon.points;
+      const matrix = polygon.getScreenCTM();
+      if (matrix === null || points.numberOfItems === 0) {
+        throw new Error("the search highlight has no geometry");
+      }
+      let x = 0;
+      let y = 0;
+      for (let index = 0; index < points.numberOfItems; index++) {
+        const corner = points.getItem(index);
+        x += matrix.a * corner.x + matrix.c * corner.y + matrix.e;
+        y += matrix.b * corner.x + matrix.d * corner.y + matrix.f;
+      }
+      return { x: x / points.numberOfItems, y: y / points.numberOfItems };
+    });
+    const imageBefore = await page.locator(".page__image").first().getAttribute("src");
+    await rememberPagePixels(page);
+    await page.mouse.click(point.x, point.y);
+    const editor = page.getByRole("textbox", { name: /Edit text on page/ });
+    await editor.waitFor({ timeout: 30_000 });
+    await page.waitForFunction(
+      (previous) => {
+        const img = document.querySelector(".page__image");
+        return (
+          img instanceof HTMLImageElement && img.complete && img.getAttribute("src") !== previous
+        );
+      },
+      imageBefore,
+      { timeout: 45_000 },
+    );
+    const imageOpen = await page.locator(".page__image").first().getAttribute("src");
+    return { editor, imageOpen };
+  }
+  async function commitEditor(editor, imageOpen) {
+    await editor.press("Escape");
+    await page.locator(".text-edit").waitFor({ state: "detached", timeout: 45_000 });
+    const alerts = await page.locator(".text-edit__error").allInnerTexts();
+    if (alerts.length > 0) throw new Error(`line edit failed: ${alerts.join("; ")}`);
+    await page.waitForFunction(
+      (previous) => {
+        const img = document.querySelector(".page__image");
+        return (
+          img instanceof HTMLImageElement &&
+          img.complete &&
+          img.naturalWidth > 0 &&
+          img.getAttribute("src") !== previous
+        );
+      },
+      imageOpen,
+      { timeout: 45_000 },
+    );
+  }
+
+  for (const line of lines) {
+    const { editor, imageOpen } = await openLine(line.text);
+    const look = await editor.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const wrapper = element.closest(".text-edit");
+      return {
+        family: style.fontFamily,
+        weight: style.fontWeight,
+        style: style.fontStyle,
+        size: parseFloat(style.fontSize),
+        color: style.color,
+        caret: style.caretColor,
+        transform: wrapper instanceof Element ? getComputedStyle(wrapper).transform : "none",
+      };
+    });
+    const colors = /rgb\((\d+), (\d+), (\d+)\)/.exec(look.color)?.slice(1).map(Number);
+    if (
+      !line.family.test(look.family) ||
+      look.weight !== line.weight ||
+      look.style !== line.style ||
+      Math.abs(look.size - line.size * scale) > 0.8 ||
+      colors === undefined ||
+      colors.some((value, index) => Math.abs(value - line.color[index]) > 8)
+    ) {
+      throw new Error(`wrong look while editing ${line.text}: ${JSON.stringify(look)}`);
+    }
+    const caret = /rgb\((\d+), (\d+), (\d+)\)/.exec(look.caret)?.slice(1).map(Number);
+    if (
+      caret === undefined ||
+      caret.some((value, index) => Math.abs(value - line.color[index]) > 16)
+    ) {
+      throw new Error(`the caret for ${line.text} is ${look.caret}, not its ink`);
+    }
+    const matrixText = /matrix\(([^)]+)\)/.exec(look.transform)?.[1];
+    const matrix = matrixText?.split(",").map(Number);
+    if (line.scaleX !== undefined) {
+      if (matrix === undefined || Math.abs(matrix[0] - line.scaleX) > 0.05) {
+        throw new Error(`${line.text} lost its horizontal scale: ${look.transform}`);
+      }
+    }
+    if (line.rotation !== undefined) {
+      const angle =
+        matrix === undefined || matrix[0] === undefined || matrix[1] === undefined
+          ? NaN
+          : (Math.atan2(matrix[1], matrix[0]) * 180) / Math.PI;
+      const expected = line.rotation > 180 ? line.rotation - 360 : line.rotation;
+      if (!Number.isFinite(angle) || Math.abs(angle - expected) > 1) {
+        throw new Error(`${line.text} lost its rotation: ${look.transform}`);
+      }
+    }
+    await commitEditor(editor, imageOpen);
+    const fidelity = await comparePagePixels(page);
+    if (fidelity.mean > 8 || fidelity.farRatio > 0.02) {
+      throw new Error(
+        `${line.text} changed after an unchanged edit: mean ${fidelity.mean.toFixed(2)}, ` +
+          `${(fidelity.farRatio * 100).toFixed(1)}% of pixels differ`,
+      );
+    }
+    step(`unchanged ${line.text}`, `${fidelity.mean.toFixed(2)}/255 mean pixel difference`);
+  }
+
+  // An actual edit appends text to the mixed and rotated lines; the saved copy
+  // must hold the updated lines and keep them searchable.
+  for (const text of [
+    "System Heading in Times Bold",
+    "Mixed plain bold red tail",
+    "Rotated line on page",
+  ]) {
+    const { editor, imageOpen } = await openLine(text);
+    await editor.fill(`${text} edited`);
+    await commitEditor(editor, imageOpen);
+  }
+  const bytes = await exportAndCapture(page);
+  await mkdir(outDir, { recursive: true });
+  await writeFile(resolve(outDir, "e2e-formatted-edited.pdf"), bytes);
+
+  await page.goto(baseUrl);
+  await page.getByRole("heading", { name: /open a pdf/i }).waitFor({ timeout: 30_000 });
+  await page.setInputFiles("[data-e2e-open]", resolve(outDir, "e2e-formatted-edited.pdf"));
+  await page.locator(".page__image").first().waitFor({ timeout: 45_000 });
+  await page.getByRole("button", { name: "Search" }).click();
+  const reopenedSearch = page.getByRole("searchbox", { name: "Find in document" });
+  for (const text of [
+    "System Heading in Times Bold edited",
+    "Mixed plain bold red tail edited",
+    "Rotated line on page edited",
+  ]) {
+    await reopenedSearch.fill(text);
+    await page.getByRole("button", { name: "Find" }).click();
+    await page.getByText(/1 match/).waitFor({ timeout: 30_000 });
+  }
+  step(
+    "formatted lines",
+    `7 unchanged rewrites stayed at the original pixels; edited lines reopened (${bytes.byteLength} bytes)`,
+  );
+});
+
 /* ------------------------------------------------------------------ */
 /* Run every declared journey                                           */
 /* ------------------------------------------------------------------ */
